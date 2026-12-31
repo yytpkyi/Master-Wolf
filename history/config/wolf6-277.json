@@ -1,0 +1,71 @@
+{
+  "policyAbi": "wolf-v4",
+  "layerRewardVersion": "super-wolf-v1",
+  "mode": "abyss",
+  "update": 277,
+  "next_seed": 72592011,
+  "kl_coefficient": 0.0,
+  "win_loss_coefficient": 0.05,
+  "hybrid": true,
+  "local_weight": 0.5,
+  "local_normal_fraction": 0.35,
+  "local_boss_fraction": 1.0,
+  "placement_policy_objective": "local-only",
+  "learned_summons": true,
+  "layout_beam_width": 16,
+  "layout_samples": 16,
+  "fixed_placement_order": true,
+  "placement_effective_batch_size": 1024,
+  "levelExploration": false,
+  "chunkedTraining": true,
+  "economyPenalties": {
+    "life_cap": 0.1,
+    "failure_penalty": 0.0
+  },
+  "curriculumLife": 18,
+  "experiment": "super-wolf-v4-traits",
+  "finalDamageWeights": {
+    "boss": 1.0,
+    "hidden": 1.5
+  },
+  "rescueRewardWeight": 0.0,
+  "finalSpeedWeights": {
+    "boss": 5.0,
+    "hidden": 7.5
+  },
+  "placementFinalDamageWeights": {
+    "boss": 0.5,
+    "hidden": 0.75
+  },
+  "placementFinalSpeedWeights": {
+    "boss": 0.5,
+    "hidden": 0.75
+  },
+  "normalLeakPenaltyWeight": 0.0,
+  "trainingVariant": "super-wolf6",
+  "consolidation": true,
+  "hpPlayers": {
+    "boss": 4.0,
+    "core": 4.0
+  },
+  "unspentFundsFree": 2,
+  "unspentFundsWeight": 0.05,
+  "gaeLambdas": [
+    0.99
+  ],
+  "activeCritics": [
+    0
+  ],
+  "hiddenLayerMultiplier": 0.0,
+  "battleLayerWeight": 0.0,
+  "economyLayerWeight": 0.0,
+  "placementLayerPhases": [
+    "normal",
+    "boss"
+  ],
+  "placementBattleLayerWeight": 1.5,
+  "supportCombatMultipliers": [
+    1
+  ],
+  "focusLayout": false
+}

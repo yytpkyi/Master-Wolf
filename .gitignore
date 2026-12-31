@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+.env
+*.pt
+!wolf6-243.pt
+!wolf6-266.pt
+!wolf6-276.pt
+!wolf6-332.pt
