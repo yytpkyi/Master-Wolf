@@ -78,14 +78,15 @@ class PlacementPolicy(ark.Generator):
             free_melee = (free & (terrain == 1)).sum(1)[:, None, None] - (terrain[:, None, :] == 1).long()
             free_high = (free & (terrain == 2)).sum(1)[:, None, None] - (terrain[:, None, :] == 2).long()
             feasible = (free_melee >= melee[:, :, None]) & (free_high >= high[:, :, None])
-            feasible &= (free.sum(1) - 1 >= operators.sum(1) - 1)[:, None, None]
+            feasible = feasible & (free.sum(1) >= operators.sum(1))[:, None, None]
             legal = legal & (~operators[:, :, None] | feasible[..., None].expand(-1,-1,-1,4).flatten(2))
             sel = remaining & legal.any(2)
             # Mandatory operators use the first remaining slot; optional summons
             # with no legal tile are skipped, with no learned order action.
-            eligible = torch.where(operators.any(1, keepdim=True), operators, sel)
+            # Avoid boolean Where and in-place logical updates in the ONNX graph.
+            eligible = operators | (~operator_left & sel)
             first = eligible & (eligible.long().cumsum(1) == 1)
-            sel &= first
+            sel = sel & first
         else:
             priority = sel & batch.prio
             sel = torch.where(priority.any(1, keepdim=True), priority, sel)

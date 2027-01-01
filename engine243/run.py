@@ -1,19 +1,46 @@
 """Play an offline game, or serve the same policy over JSON lines."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-import torch
+import numpy as np
 from build import ALPHA, HERE, PROFILE, SP, TARGET, WORK
 
 sys.path.insert(0, str(HERE.parent))
-from wolf.model import load_pair
-from wolf.economy import features
-from wolf.placement import decode, LayoutBatch, LayoutObservation
+
+
+class TorchPolicy:
+    checkpoint = HERE.parent / "wolf6-243.pt"
+
+    def __init__(self, device="cpu"):
+        from wolf.model import load_pair
+        self.device = device
+        self.economy, self.placement = (m.to(device) for m in load_pair(243))
+        self.economy.observed = self.economy.operator()
+        self.placement.freeze_catalog()
+
+    def score(self, event):
+        from wolf.economy import features
+        logits, value, wins = self.economy([features(event)], outcomes=True)
+        return logits[0].cpu().numpy(), value.item(), wins[0].cpu().numpy()
+
+    def layout(self, features, width, round_number=0):
+        from wolf.placement import decode
+        return decode(self.placement, [(round_number, features, False)], beam_width=width)[0][0]
+
+    def placement_wins(self, features, plan):
+        from wolf.placement import LayoutBatch, LayoutObservation
+        batch = LayoutBatch([LayoutObservation(features)], self.device)
+        ct, cd = batch.positions([(plan["tiles"], plan["dirs"])])
+        return self.placement.distributions(batch, ct, cd, outcomes=True)[-1][0].cpu().numpy()
+
+
+def win_rates(logits):
+    return np.exp(-np.logaddexp(0, -logits)).tolist()
 
 
 def environment(mode):
@@ -76,8 +103,7 @@ def worker(mode, stdio=False):
 def layout(model, event, beam):
     if not event["features"].get("fixedOrder"):
         raise ValueError("Expected a fixed-order placement request")
-    plan, _, _ = decode(model, [(event["round"], event["features"], False)], beam_width=beam)[0]
-    return plan
+    return model.layout(event["features"], beam, event["round"])
 
 
 def play(proc, pair, mode, seed, beam):
@@ -90,13 +116,13 @@ def play(proc, pair, mode, seed, beam):
         event = receive(proc)
         kind = event["event"]
         if kind == "policy":
-            scores, _, _ = pair[0]([features(event)], outcomes=True)
-            if not torch.isfinite(scores).all():
+            scores, _, _ = pair.score(event)
+            if not np.isfinite(scores).all():
                 raise ValueError("Non-finite logits")
-            send(proc, {"action": scores[0].argmax().item()})
+            send(proc, {"action": int(scores.argmax())})
             actions += 1
         elif kind == "layout":
-            plan = layout(pair[1], event, beam)
+            plan = layout(pair, event, beam)
             send(proc, dict(tiles=plan["tiles"], dirs=plan["dirs"], candidates=[]))
             result = receive(proc)
             if result["event"] != "layout_result" or not result["applied"]:
@@ -125,25 +151,22 @@ def request(proc, pair, op, query, beam):
     result = call(proc, op, query)
     if op == "status":
         result.update(update=243, beam_width=beam, econ="master_wolf", placement="master_wolf",
-                      checkpoint=str(HERE.parent / "wolf6-243.pt"), profile="wolf",
-                      scorer="disabled", device=str(next(pair[0].parameters()).device))
+                      checkpoint=str(pair.checkpoint), profile="wolf",
+                      scorer="disabled", device=pair.device)
     if op in ("rank", "card", "diy"):
-        scores, value, wins = pair[0]([features(result.pop("observation"))], outcomes=True)
+        scores, value, wins = pair.score(result.pop("observation"))
         ranked = result["ranked"]
-        if sorted(c["index"] for c in ranked) != list(range(len(scores[0]))):
+        if sorted(c["index"] for c in ranked) != list(range(len(scores))):
             raise ValueError("Candidate count mismatch")
-        for action, score in zip(sorted(ranked, key=lambda c: c["index"]), scores[0].tolist()):
+        for action, score in zip(sorted(ranked, key=lambda c: c["index"]), scores.tolist()):
             action["logit"] = score
         ranked.sort(key=lambda c: c["logit"], reverse=True)
-        result.update(value=value.item(), win_rates=wins.sigmoid()[0].tolist())
+        result.update(value=value, win_rates=win_rates(wins))
     if op == "layout" and "observation" in result:
-        plan = layout(pair[1], dict(round=result["round"], features=result["observation"]), beam)
+        plan = layout(pair, dict(round=result["round"], features=result["observation"]), beam)
         output = call(proc, "decode_layout", dict(query, chosen_tiles=plan["tiles"], chosen_dirs=plan["dirs"]))
         if query.get("report_outcomes"):
-            batch = LayoutBatch([LayoutObservation(result["observation"])], next(pair[1].parameters()).device)
-            ct, cd = batch.positions([(plan["tiles"], plan["dirs"])])
-            wins = pair[1].distributions(batch, ct, cd, outcomes=True)[-1]
-            output["placement_win_rates"] = wins.sigmoid()[0].tolist()
+            output["placement_win_rates"] = win_rates(pair.placement_wins(result["observation"], plan))
         return output
     return result
 
@@ -158,7 +181,6 @@ def serve(proc, pair, beam):
             print(json.dumps({"error": str(exc)}, ensure_ascii=False), flush=True)
 
 
-@torch.inference_mode()
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["solo", "pressure"], default="solo")
@@ -167,16 +189,23 @@ def main():
     parser.add_argument("--beam", type=int, default=16)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--onnx", type=Path, help="Use a Wolf6-243 ONNX directory on CPU instead of PyTorch")
     parser.add_argument("--output", type=Path, help="Save full round summaries as JSONL to a new file")
     parser.add_argument("--stdio", action="store_true", help="JSONL request mode for external adapters")
     args = parser.parse_args()
     if min(args.beam, args.games, args.threads) < 1 or not 0 <= args.seed <= 2**32 - args.games:
         parser.error("Invalid count or seed")
-    torch.set_num_threads(args.threads)
-    pair = tuple(m.to(args.device) for m in load_pair(243))
-    pair[0].observed = pair[0].operator()
-    pair[1].freeze_catalog()
-    with worker(args.mode, args.stdio) as proc:
+    if args.onnx:
+        if args.device != "cpu":
+            parser.error("--onnx currently requires --device cpu")
+        from onnx243.runtime import Policy
+        context = nullcontext()
+    else:
+        import torch
+        torch.set_num_threads(args.threads)
+        context = torch.inference_mode()
+    with context, worker(args.mode, args.stdio) as proc:
+        pair = Policy(args.onnx, args.threads) if args.onnx else TorchPolicy(args.device)
         if args.stdio:
             return serve(proc, pair, args.beam)
         ready = receive(proc)

@@ -1,12 +1,9 @@
 """Regression checks against the compiled encoder using a synthetic preparation."""
-import torch
-from run import call, worker, request, load_pair, receive, send
+import argparse
+from run import call, worker, request, TorchPolicy, receive, send
 
 
-@torch.inference_mode()
-def check():
-    torch.set_num_threads(1)
-    pair = load_pair(243)
+def check(pair):
     hand = dict(uid=1, name="山", slot=0)
     field = dict(uid=2, name="空弦", cell=[1, 1], dir="right")
     q = dict(round=6, level=4, hp=18, cap=6, money=4, map="m01", board=[field],
@@ -28,7 +25,8 @@ def check():
         assert ("end", None) in rank(tiles=[[1, 1, True]])
         assert request(proc, pair, "layout", dict(q, field_uid=1), 16)["plan"]
         q["wave"] = {"counts": {"enemy_1000_gopro_2": 5}, "routes": []}
-        plan = request(proc, pair, "layout", q, 16)
+        plan = request(proc, pair, "layout", dict(q, report_outcomes=True), 16)
+        assert len(plan["placement_win_rates"]) == 2
         assert len(plan["plan"]) == 1 and plan["scored"] == 0, plan
         owner = dict(field, name="Mon3tr")
         token = dict(owner=2, token="token_10050_monstr_prosts", slot=0)
@@ -49,4 +47,14 @@ def check():
 
 
 if __name__ == "__main__":
-    check()
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--onnx")
+    args = cli.parse_args()
+    if args.onnx:
+        from onnx243.runtime import Policy
+        check(Policy(args.onnx))
+    else:
+        import torch
+        torch.set_num_threads(1)
+        with torch.inference_mode():
+            check(TorchPolicy())

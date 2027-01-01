@@ -6,6 +6,8 @@
 
 [完整评测与数据说明](report/README.md) · [六组评测 HTML](report/release6/comparison.html) · [束宽与双模式对照 HTML](report/beam/comparison.html)
 
+**Wolf243 ONNX** · [下载运营与站位推理包](https://github.com/yytpkyi/Master-Wolf/releases/tag/wolf6-243-onnx-v1) · [接入、导出与验证](onnx243/README.md)。示例只需要 NumPy 和 ONNX Runtime。整局运行沿用 [243 的 Rust 编码和动作规则](engine243/README.md)。
+
 ## 为什么固定顺序
 
 同一套阵容往往可以通过多种放置顺序得到。我的经验是，在这个模式里，最终的相邻关系、朝向和接敌位置，通常比生成阵型时谁先放更重要。于是我固定放置顺序，把模型的探索集中在格子和方向上。

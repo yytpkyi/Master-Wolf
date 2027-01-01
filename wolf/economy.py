@@ -65,6 +65,10 @@ class ArkPolicy(nn.Module):
         ids, floats, pointers, actions, dynamics = [
             pad_sequence(rows, batch_first=True, padding_value=pad).to(device)
             for rows, pad in zip(zip(*examples), (-1, 0, -1, -1, 0))]
+        return self.forward_tensors(ids, floats, pointers, actions, dynamics, outcomes=outcomes)
+
+    def forward_tensors(self, ids, floats, pointers, actions, dynamics, *, outcomes=False):
+        """Shared tensor path, after variable-length examples have been collated."""
         types = ids[..., 0].clamp_min(0)
         token_mask = ids[..., 0] < 0
         offsets = self.offsets[types]
