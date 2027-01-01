@@ -1,0 +1,11 @@
+--- a/crates/season/src/spec_check.rs
++++ b/crates/season/src/spec_check.rs
+@@ -236,7 +236,7 @@
+         }
+         let scale = &flags["enemyScale"];
+         if boss && !scale.is_null() {
+-            keys(scale, SPAWN_MODS, "flags.enemyScale")?;
++            keys(scale, &[SPAWN_MODS, &["byKey"]].concat(), "flags.enemyScale")?;
+             for key in ["hpMul", "atkMul", "speedMul", "aspdAdd", "supplyHpMul"] {
+                 number(&scale[key], &format!("flags.enemyScale.{key}"), |_| true)?;
+             }

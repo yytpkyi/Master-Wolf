@@ -1,0 +1,532 @@
+--- a/src/wolf_live.rs
++++ b/src/wolf_live.rs
+@@ -4,18 +4,18 @@
+ // No replay of a simulated shop, no networking and no input-device access here.
+ use aa::diy::{BringSt, DiyPick, ViewGuard};
+ use aa::econ::{
+-    attn::{forward_toks, AttnWork},
++
+     cands::{Act, EnumExtra},
+     encode::St,
+ };
+ use aa::env::Shared;
+ use aa::game::{Dir, Game, Key, Kind, Loc, Offer, OfferSlot, Phase, Piece, Slot};
+-use aa::gen::{GenRs, ScorerRs};
++use aa::gen::GenRs;
+ use aa::teach::{self, Plan, WaveJs};
+ use serde_json::{json, Value};
+ use std::collections::{HashMap, HashSet};
+ use std::io::{self, BufRead, Write};
+-use stronghold_rs as aa;
++use crate as aa;
+ 
+ type Result<T> = std::result::Result<T, String>;
+ fn arr(x: &Value) -> &[Value] {
+@@ -63,13 +63,12 @@
+ struct Engine {
+     sh: Shared,
+     gen: GenRs,
+-    scorer: ScorerRs,
+     names: HashMap<String, u16>,
+     items: HashMap<String, u16>,
+ }
+ impl Engine {
+     fn new() -> Result<Self> {
+-        let sh = Shared::load(Some("econ-v0.3.0"));
++        let sh = Shared::load(Some(&std::env::var("WOLF_ECON_MODEL").map_err(|e| e.to_string())?));
+         if sh.attn.is_none() {
+             return Err("no attention weights".into());
+         }
+@@ -98,8 +97,7 @@
+         }
+         Ok(Self {
+             sh,
+-            gen: GenRs::load("placement-v0.1.0.genrs")?,
+-            scorer: ScorerRs::load("placement-scorer-v0.1.0.bin")?,
++            gen: GenRs::load(&std::env::var("WOLF_GEN_MODEL").map_err(|e| e.to_string())?)?,
+             names,
+             items,
+         })
+@@ -142,6 +140,7 @@
+         };
+         g.setup.stage_id = g.stage_id.clone();
+         g.setup.factions.clear();
++        g.setup.factions.extend(arr(&q["enemy_types"]).iter().filter_map(|v| v.as_str().map(str::to_owned)));
+         g.setup.type_slots.clear();
+         g.setup.picks.fill(None);
+         g.boss_id = q["boss"]
+@@ -150,7 +149,7 @@
+             .map(str::to_owned);
+         g.setup.boss_id = g.boss_id.clone();
+         g.setup.hidden_boss_id = if g.round == 15 {
+-            g.boss_id.clone()
++            q["hidden_boss"].as_str().filter(|x| x.starts_with("boss_")).map(str::to_owned)
+         } else {
+             None
+         };
+@@ -169,16 +168,18 @@
+                 g.disabled_bonds.push(id);
+             }
+         }
+-        for (i, ch) in sh.d.chess.iter().enumerate() {
+-            if ch.bonds.iter().any(|b| g.disabled_bonds.contains(b)) {
+-                g.banned_chess.push(i as u16);
++        g.banned_chess = aa::pool::banned_chess_for_bonds(&sh.d, &g.disabled_bonds, &g.static_inactive_bonds);
++        let observed_banned = arr(&q["observed_banned"]);
++        for &id in &sh.d.visible_chess {
++            if (observed_banned.iter().chain(arr(&q["banned_operators"])).any(|name| text(name) == sh.d.ch(id).name)) && !g.banned_chess.contains(&id) {
++                g.banned_chess.push(id);
+             }
+         }
+         g.pool = aa::pool::SharedPool::new(&sh.d, &g.banned_chess);
+         if let Some(layers) = q["layers"].as_object() {
+             for (k, v) in layers {
+                 if let Some(id) = bid(k) {
+-                    g.layers.push((id, num(v, 0).clamp(0, 999) as f64));
++                    g.layers.push((id, num(v, 0).max(0) as f64));
+                 }
+             }
+         }
+@@ -189,6 +190,7 @@
+                 .unwrap_or("band_bonus")
+                 .into(),
+         );
++        g.counters.insert("wolf_live_observed_price".into(), json!(true));
+         g.funds = num(&q["money"], 0).clamp(0, 999) as f64;
+         g.lp = num(&q["hp"], 30).clamp(0, 999) as f64;
+         g.shop.frozen = flag(&q["frozen"]);
+@@ -217,27 +219,28 @@
+                 off: g.diy_off(),
+                 tab,
+             };
+-            if let Some(ti) = tab.tier_ix(5) {
++            for tier in [5,6] {
++                let Some(ti) = tab.tier_ix(tier) else { continue; };
+                 let t = &tab.tiers[ti];
+-                for (ci, c) in t.cands.iter().enumerate() {
+-                    if st.picks.len() >= t.cap || names.contains_key(&c.name) {
+-                        continue;
+-                    }
+-                    let si = st.picks.len();
++                st.tier = tier;
++                let mut si = 0;
++                for (ci,c) in t.cands.iter().enumerate() {
++                    let selected = if q.get("custom").is_some() {
++                        arr(&q["custom"]).iter().any(|x| num(&x["tier"],0)==tier && text(&x["name"])==c.name
++                            && num(&x["skillIndex"],c.skill_index)==c.skill_index
++                            && x["uniEquipId"].as_str()==c.uni_equip_id.as_deref())
++                    } else { tier==5 };
++                    if !selected || si>=t.cap || names.contains_key(&c.name) { continue; }
++                    if !g.diy_candidates(&sh.tabs, &st).iter().any(|candidate|
++                        matches!(candidate.act, Act::Diy(i,j) if i==ti && j==ci)) { continue; }
++                    if !c.proto { st.used_owned.push(c.char_id.clone()); }
+                     let base = t.slots[si];
+                     let golden = sh.d.golden_chess(base).ok_or("invalid DIY slot")?;
+-                    names.insert(c.name.clone(), base);
+-                    st.picks.push(DiyPick {
+-                        base,
+-                        golden,
+-                        tier: 5,
+-                        ti,
+-                        ci,
+-                        si,
+-                    });
+-                }
+-            }
+-            // Only observed cards enter the seat, even with the T5 loadout installed.
++                    names.insert(c.name.clone(),base);
++                    st.picks.push(DiyPick { base,golden,tier,ti,ci,si });
++                    si += 1;
++                }
++            }
+             g.diy_apply(&st);
+         }
+         let op = |v: &Value| -> Result<u16> {
+@@ -285,6 +288,7 @@
+                     p
+                 };
+                 p.uid = uid;
++                p.bought_round = num(&v["bought_round"], g.round).clamp(0, g.round);
+                 if area == "board" {
+                     let pos = key(&v["cell"])?;
+                     if g.board.has(pos) {
+@@ -340,6 +344,46 @@
+                 }
+             }
+         }
++        for reward in arr(&q["rewards"]) {
++            let start = num(&reward["active_from"], g.round);
++            if start > g.round { continue; }
++            let card = &reward["card"];
++            if text(&card["kind"]) == "bounty" {
++                let left = aa::choices::bounty_battles(card) - (g.round - start);
++                if left > 0 && g.add_bounty(card).is_some() {
++                    if let Some(b) = g.bounties.last_mut() { b.rounds_left = left; b.econ_pick = Some(start); }
++                }
++            } else {
++                for effect in arr(&reward["pending"]) {
++                    let remaining = num(&effect["remaining"], 0);
++                    let kind = text(&effect["kind"]);
++                    if remaining <= 0 || !matches!(kind, "operator" | "equipment") { continue; }
++                    let id = format!("live:{}", g.effects.len());
++                    let key = if kind == "operator" { "effect:builtin_next_buy_elite" } else { "effect:builtin_next_buy_golden_item" };
++                    if let Value::Object(record) = json!({"id":id,"key":key,"counter":remaining,"battle":false,"params":{"count":remaining}}) {
++                        g.add_effect(record);
++                    }
++                }
++            }
++        }
++        for token in arr(&q["summons"]) {
++            let owner = token["owner"].as_u64().ok_or("missing summon owner")? as u32;
++            if !ids.contains(&owner) { return Err("unknown summon owner".into()); }
++            let id = *sh.d.token_ix.get(text(&token["token"])).ok_or("unknown summon type")?;
++            let mut p = g.new_piece(Kind::Token, id);
++            p.owner_uid = Some(owner);
++            p.count = Some(num(&token["count"],1).clamp(1,99));
++            if token["cell"].is_array() {
++                let pos = key(&token["cell"])?;
++                if g.board.has(pos) { return Err("summon tile occupied".into()); }
++                p.dir = Some(Dir::parse(&text(&token["dir"]).to_ascii_uppercase()).unwrap_or(Dir::Right));
++                g.board.set(pos,p);
++            } else {
++                let slot = num(&token["slot"], -1) as usize;
++                if slot >= g.hand.len() || g.hand[slot].is_some() { return Err("summon reserve slot occupied".into()); }
++                g.hand[slot] = Some(p);
++            }
++        }
+         g.bonds = g.compute_bonds();
+         let promo = flag(&q["promo"]);
+         let width = num(
+@@ -382,7 +426,7 @@
+                     id,
+                     base_price: v["price"].as_f64().unwrap_or(default),
+                     frozen: g.shop.frozen,
+-                    sold: false,
++                    sold: flag(&v["sold"]),
+                 });
+             }
+         }
+@@ -421,7 +465,7 @@
+         };
+         let cands = match phase {
+             "offer" => g.enumerate_offer(&sh.tabs, &ctx),
+-            "econ" => g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &ex),
++            "econ" => crate::pressure::prep_choices(g, sh, &ctx, &ex, true, true).0,
+             "card" => {
+                 let cards = arr(&q["cards"]);
+                 if cards.is_empty() || cards.len() > 6 {
+@@ -453,25 +497,28 @@
+             Some((s.total, s.dmg, s.surv, s.pen))
+         };
+         let tk = g.tokens(&sh.tabs, &ctx, &stats, phase, score, &cands);
+-        let (logits, value) = forward_toks(
+-            sh.attn.as_ref().ok_or("missing network")?,
+-            &mut AttnWork::default(),
+-            &tk,
+-            &cands,
+-        );
+-        if !value.is_finite()
+-            || logits.len() != cands.len()
+-            || !logits.iter().all(|x| x.is_finite())
+-        {
+-            return Err("invalid attention result".into());
+-        }
+-        let mut order: Vec<usize> = (0..cands.len()).collect();
+-        order.sort_by(|i, j| logits[*j].partial_cmp(&logits[*i]).unwrap());
++
++        let value = 0.0;
+         let mut ranked = Vec::new();
+-        for i in order {
+-            let act = &cands[i].act;
++        for (i, candidate) in cands.iter().enumerate() {
++            let act = &candidate.act;
+             let mut d: Value = serde_json::from_str(&act.json()).map_err(|e| e.to_string())?;
+-            d["logit"] = json!(logits[i]);
++            if let Act::Equip(_,target,Some(slot)) = act {
++                let old = &g.piece(*target).ok_or("missing holder")?.items[*slot];
++                let rec = g.d.it(old.id);
++                d["replace_item"] = json!({"name":rec.name,"elite":rec.is_golden});
++            }
++            if let Act::Field(uid) = act {
++                if let Some(piece) = g.piece(*uid).cloned().filter(|p| p.kind == Kind::Token) {
++                    let Some(Loc::Hand(slot)) = g.find(*uid) else { return Err("bad summon slot".into()); };
++                    let pos = g.prep_field_tile(*uid).ok_or("missing temporary summon tile")?;
++                    d["kind"] = json!("field_token");
++                    d["slot"] = json!(slot);
++                    d["owner"] = json!(piece.owner_uid);
++                    d["token"] = json!(g.d.token_ids[piece.id as usize]);
++                    d["cell"] = json!([pos.1-3,12-pos.0]);
++                }
++            }
+             d["index"] = json!(i);
+             if let Act::Buy(slot) = act {
+                 let card = g.shop.slots[*slot].clone().ok_or("missing card")?;
+@@ -485,162 +532,46 @@
+             ranked.push(d);
+         }
+         Ok(
+-            json!({"phase":phase,"ranked":ranked,"value":value,"tokens":tk.n(),"features":aa::econ::cands::dyn_w()}),
++            json!({"phase":phase,"ranked":ranked,"value":value,"tokens":tk.n(),"features":aa::econ::cands::dyn_w(),"observation":crate::pressure::policy_observation(g, sh, &tk, &cands)}),
+         )
+     }
+ 
++    // Observed enemies and routes; only the live reader's verified template
++    // inference is supplied, with no simulator-generated hidden waves.
+     fn layout(&self, q: &Value, g: &mut Game) -> Result<Value> {
+-        let sh = &self.sh;
+-        let incoming = q["field_uid"].as_u64().map(|u| u as u32);
+-        let original: HashSet<Key> = g.board.v.iter().map(|x| x.0).collect();
+-        if let Some(uid) = incoming {
+-            if !matches!(g.find(uid), Some(Loc::Hand(_))) || !g.apply_cand(&Act::Field(uid)) {
+-                return Err("cannot field that unit".into());
+-            }
+-        }
+-        let chosen: Vec<Piece> = g
+-            .board
+-            .v
+-            .iter()
+-            .filter(|x| x.1.kind == Kind::Chess)
+-            .map(|x| x.1.clone())
+-            .collect();
+-        if chosen.is_empty() {
++        if let Some(uid) = q["field_uid"].as_u64() {
++            let uid = uid as u32;
++            let cell = g.prep_field_tile(uid).ok_or("no vacant legal tile")?;
++            return Ok(json!({"plan":plan_json(&vec![(uid,cell,Dir::Right)]),"source":"temporary","scored":0}));
++        }
++        if !g.board.v.iter().any(|(_,p)|p.kind == Kind::Chess) {
+             return Ok(json!({"plan":[],"source":"empty","scored":0}));
+         }
+-        let mut seed = g.clone();
+-        // Original layoutOnly and link strategy provide one candidate. Exactly the
+-        // fielded identities must be retained even if the legacy deploy heuristic fails.
+-        let plan = seed.plan_layout(&chosen);
+-        for _ in 0..3 {
+-            let mut moved = false;
+-            for p in &chosen {
+-                if let Some(&(_, k, d)) = plan.iter().find(|x| x.0 == p.uid) {
+-                    let loc = seed.find(p.uid);
+-                    if loc == Some(Loc::Board(k))
+-                        && seed.piece(p.uid).and_then(|v| v.dir) == Some(d)
+-                    {
+-                        continue;
+-                    }
+-                    if seed.move_to_board(p.uid, k.0, k.1, d).is_ok() && loc != Some(Loc::Board(k))
+-                    {
+-                        moved = true;
+-                    }
+-                }
+-            }
+-            if !moved {
+-                break;
+-            }
+-        }
+-        seed.auto_links(&sh.gains);
+-        seed.place_links(&sh.gains);
+-        if chosen
+-            .iter()
+-            .all(|p| matches!(seed.find(p.uid), Some(Loc::Board(_))))
+-        {
+-            *g = seed;
+-        }
+         let leader = g.round >= 14;
+-        // The live client never provides a simulation seed or hidden spawn list.
+-        let wave = WaveJs {
+-            template_id: None,
+-            spawns: vec![],
+-            routes: json!([]),
+-            time_limit: 0.,
+-            overrides: Value::Null,
+-            actions: vec![],
+-            leader,
+-        };
+-        let s = teach::state_of(g, &wave, leader);
+-        let request = json!({"state":s,"seed":num(&q["seed"],0),"mode":if leader{"b"}else{"a"},"K":if leader{0}else{16},"plans":!leader});
+-        let reply = self.gen.respond(&request)?;
+-        if let Some(why) = reply["fallback"].as_str() {
+-            if why.starts_with("feats:") {
+-                return Err(why.into());
+-            }
+-        }
+-        let rows: Vec<Vec<Value>> = if leader {
+-            vec![arr(&reply["plan"]).to_vec()]
+-        } else {
+-            arr(&reply["plans"])
+-                .iter()
+-                .map(|x| arr(x).to_vec())
+-                .collect()
+-        };
+-        let plans: Vec<Plan> = rows.iter().map(|x| parse_plan(x)).collect::<Result<_>>()?;
+-        if plans.is_empty() {
+-            return Err("empty set of layouts".into());
+-        }
+-        let values = if leader {
+-            vec![0.0]
+-        } else {
+-            self.scorer
+-                .heads(&self.gen, &s, &rows)?
+-                .iter()
+-                .zip(&plans)
+-                .map(|(h, p)| self.scorer.objective(&h.0, teach::prep_positional(g, p)))
+-                .collect::<Vec<f32>>()
+-        };
+-        if values.len() != plans.len() || !values.iter().all(|v| v.is_finite()) {
+-            return Err("invalid placement scores".into());
+-        }
+-        let dm = g.deploy_map_now();
+-        let mut best: Option<usize> = None;
+-        for (i, p) in plans.iter().enumerate() {
+-            if p.len() != chosen.len()
+-                || p.iter().map(|x| x.1).collect::<HashSet<_>>().len() != p.len()
+-                || !chosen.iter().all(|c| {
+-                    p.iter()
+-                        .any(|x| x.0 == c.uid && g.legal(c, x.1 .0, x.1 .1, None))
+-                })
+-                || !p.iter().all(|x| dm.iter().any(|t| t.0 == x.1))
+-            {
+-                continue;
+-            }
+-            // A mid-shop field action moves only its own piece. The full re-layout
+-            // is a separate operation once the economy policy ends its turn.
+-            if let Some(u) = incoming {
+-                if !p.iter().any(|x| x.0 == u && !original.contains(&x.1)) {
+-                    continue;
+-                }
+-            }
+-            if best.map_or(true, |j| values[i] > values[j]) {
+-                best = Some(i);
+-            }
+-        }
+-        let mut source = if leader {
+-            text(&reply["src"])
+-        } else {
+-            "scorer"
+-        };
+-        let out = if let Some(i) = best {
+-            let mut chosen_plan = plans[i].clone();
+-            if let Some(uid) = incoming {
+-                chosen_plan.retain(|x| x.0 == uid);
+-            }
+-            plan_json(&chosen_plan)
+-        } else if let Some(uid) = incoming {
+-            // AlphaArk's own Field placement order, restricted to still-free cells.
+-            let p = g.piece(uid).ok_or("unknown field identity")?.clone();
+-            let mut legal = vec![];
+-            for (k, _) in dm {
+-                if !original.contains(&k) && g.legal(&p, k.0, k.1, None) {
+-                    legal.push((uid, k, Dir::Right));
+-                    break;
+-                }
+-            }
+-            if legal.is_empty() {
+-                return Err("no free legal tile".into());
+-            }
+-            source = "field";
+-            plan_json(&legal)
+-        } else {
+-            return Err("no complete valid layout".into());
+-        };
+-        Ok(
+-            json!({"plan":out,"source":source,"picked":best,"scored":if leader{0}else{plans.len()},
+-                  "samples":if leader{0}else{16},"fallback":reply["fallback"],"scores":values}),
+-        )
++        let spawns = q["wave"]["counts"].as_object().map(|counts| {
++            counts.iter().filter_map(|(key, count)| {
++                let n = count.as_u64()?;
++                (n > 0 && g.d.rec("enemies", key).is_some()).then(|| json!({"enemyKey":key,"count":n.min(999)}))
++            }).collect::<Vec<_>>()
++        }).unwrap_or_default();
++        let routes = q["wave"]["routes"].as_array().cloned().unwrap_or_default();
++        let wave = WaveJs { template_id: q["wave"]["template"].as_str().map(str::to_owned), spawns, routes: json!(routes),
++            time_limit: 0., overrides: Value::Null, actions: vec![], leader };
++        let state = crate::pressure::encoded_joint_state(g, &wave, leader, true);
++        if q["op"] == "decode_layout" {
++            let ct: Vec<i32> = serde_json::from_value(q["chosen_tiles"].clone()).map_err(|e|e.to_string())?;
++            let cd: Vec<i32> = serde_json::from_value(q["chosen_dirs"].clone()).map_err(|e|e.to_string())?;
++            let plan = self.gen.joint_plan(&state,&ct,&cd).ok_or("invalid Wolf layout")?;
++            let operators = parse_plan(arr(&plan["operators"]))?;
++            let summons = arr(&plan["summons"]).iter().map(|v| -> Result<Value> {
++                let (a,b)=text(&v[2]).split_once(',').ok_or("bad summon tile")?;
++                let (r,c):(i32,i32)=(a.parse().map_err(|_|"row")?,b.parse().map_err(|_|"col")?);
++                let id=v[1].as_u64().ok_or("bad summon id")? as usize;
++                Ok(json!({"owner":v[0],"token":g.d.token_ids.get(id).ok_or("bad summon type")?,"cell":[c-3,12-r],"dir":text(&v[3]).to_ascii_lowercase()}))
++            }).collect::<Result<Vec<_>>>()?;
++            return Ok(json!({"plan":plan_json(&operators),"summons":summons,"source":"master_wolf","scored":0}));
++        }
++        Ok(json!({"observation":self.gen.joint_features(&state)?,"round":g.round}))
+     }
+ 
+     fn request(&self, q: &Value) -> Result<Value> {
+@@ -649,7 +580,7 @@
+             return Err("workbench protocol mismatch".into());
+         }
+         if q["op"] == "status" {
+-            return Ok(json!({"econ":"0.3.0","placement":"0.1.0","scorer":"0.1.0",
++            return Ok(json!({"policyAbi":crate::pressure::POLICY_ABI,"econ":"0.3.0","placement":"0.1.0","scorer":"0.1.0",
+                              "device":self.gen.isa_name(),"names":self.names.len(),"items":self.items.len()}));
+         }
+         if q["op"] == "catalog" {
+@@ -657,7 +588,7 @@
+             if let Some(tab) = self.sh.diy {
+                 if let Some(ti) = tab.tier_ix(5) {
+                     let t = &tab.tiers[ti];
+-                    ops.extend(t.cands.iter().take(t.cap).map(|c| &c.name));
++                    ops.extend(t.cands.iter().map(|c| &c.name));
+                 }
+             }
+             let mut gear: Vec<_> = self.items.keys().collect();
+@@ -667,8 +598,12 @@
+         }
+         let mut g = self.seat(q)?;
+         match text(&q["op"]) {
+-            "rank" => self.rank(q, &mut g, if flag(&q["promo"]) { "offer" } else { "econ" }),
+-            "layout" => self.layout(q, &mut g),
++            "rank" => {
++                let offer_phase = !g.offers.is_empty()
++                    && !(crate::econ::cands::offer_wait() && g.offer_blocked());
++                self.rank(q, &mut g, if offer_phase { "offer" } else { "econ" })
++            },
++            "layout" | "decode_layout" => self.layout(q, &mut g),
+             "card" => self.rank(q, &mut g, "card"),
+             "diy" => self.rank(q, &mut g, "diy"),
+             "tiles" => Ok(
+@@ -679,38 +614,7 @@
+     }
+ }
+ 
+-fn main() -> Result<()> {
+-    // Only the data alongside this binary are ever read. In particular a user's
+-    // SH_* or ECON_* variables cannot activate training, a server or another policy.
+-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+-    std::env::set_current_dir(exe.parent().ok_or("no runner directory")?)
+-        .map_err(|e| e.to_string())?;
+-    for (name, _) in std::env::vars_os() {
+-        let key = name.to_string_lossy().to_ascii_uppercase();
+-        if key.starts_with("SH_") || key.starts_with("ECON_") {
+-            std::env::remove_var(name);
+-        }
+-    }
+-    for (k, v) in [
+-        ("ECON_VERSION", "act3autochess@V3_1_1"),
+-        ("SH_DATA_DIR", "data"),
+-        ("SH_TABLES", "tables_v3_1_1.json"),
+-        ("SH_DIY", "diy_v3_1_1.json"),
+-        ("ECON_DIY", "1"),
+-        ("ECON_DIY_TIERS", "5"),
+-        ("SH_MAP_FEAT", "1"),
+-        ("ECON_NO_ITEM_SELL", "1"),
+-        ("ECON_MORPHFEAT", "1"),
+-        ("ECON_OFFER_WAIT", "1"),
+-        ("ECON_OFFER_FEAT", "1"),
+-        ("ECON_MERGE_FEAT", "1"),
+-        ("SH_ITEM_ROW", "1"),
+-        ("ECON_POTENTIAL", "1"),
+-        ("ECON_CULTIVATE", "6=3,*=0"),
+-        ("SH_NO_AUTOSELL", "1"),
+-    ] {
+-        std::env::set_var(k, v);
+-    }
++pub fn main() -> Result<()> {
+     let engine = Engine::new()?;
+     let mut out = io::BufWriter::new(io::stdout().lock());
+     for row in io::stdin().lock().lines() {

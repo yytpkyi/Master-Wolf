@@ -1,0 +1,10 @@
+--- a/crates/battle/src/lib.rs
++++ b/crates/battle/src/lib.rs
+@@ -60,6 +60,7 @@
+             })
+         }
+ 
++        pub fn wolf_gains(&self)->&[(u64,String,f64)]{&self.0.wolf_gains} pub fn wolf_rescue(&self)->(usize,usize,f64){self.0.wolf_rescue}
+         pub fn tick(&self) -> u32 {
+             self.0.tick
+         }

@@ -1,0 +1,116 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,7 +13,6 @@
+ pub mod bonds;
+ pub mod board;
+ pub mod effects;
+-pub mod command;
+ pub mod choices;
+ pub mod bot;
+ pub mod grid;
+@@ -21,8 +20,6 @@
+ pub mod sim;
+ pub mod botsell;
+ pub mod env;
+-pub mod coop;
+-pub mod genobj;
+ pub mod trace;
+ pub mod econ;
+ pub mod diy;
+@@ -30,11 +27,93 @@
+ pub mod serve;
+ pub mod tprof;
+ pub mod gen;
+-pub mod lpfeat;
+ pub mod fachain;
+ pub mod layercap;
+ pub mod devfix;
+ pub mod realfix;
+ pub mod livefix;
+-pub mod stake;
+-pub mod theory;
++
++pub mod training_bridge;
++pub mod pressure;
++mod wolf_battle;
++pub mod coop_eval;
++
++#[cfg(test)] mod wolf_rule_checks {
++// shared by tests/overflow_*.rs: a round-3 prep seat with a full 5-slot equipment row and one item in the overflow queue;
++// one row item is then removed (as an equip or a sale frees it) and the state recomputed (player::recompute → fill_split_hand)
++use crate::data::{Data, IId};
++use crate::game::{Game, Kind, Phase, TEMP_SIZE};
++
++pub fn run() -> Option<(bool, bool)> {
++    if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
++    let dir = crate::data::version_dir();
++    if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return None; }
++    let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_single_20")));
++    let mut g = Game::new(d, 4242);
++    g.round = 3; g.phase = Phase::Prep; g.ready = false; g.alive = true; g.bond_choice = None;
++    // six distinct shop equipment items (no merge between them)
++    let ids: Vec<IId> = (0..d.items.len() as IId).filter(|&i| { let r = d.it(i); r.shop && !r.is_golden && r.item_type == "EQUIP" }).take(6).collect();
++    assert_eq!(ids.len(), 6, "six shop items");
++    let uids: Vec<u32> = ids.iter().map(|&i| g.acquire_item(i, "test", true, false, false, true).expect("item")).collect();
++    let pos = |g: &Game, u: u32| g.temp.iter().position(|p| p.as_ref().map(|q| q.uid) == Some(u));
++    let last = uids[5];
++    assert!(pos(&g, last).map(|i| i >= TEMP_SIZE).unwrap_or(false), "the sixth item waits in the overflow");
++    assert!(g.temp.iter().take(TEMP_SIZE).all(|p| p.as_ref().map(|q| q.kind == Kind::Item).unwrap_or(false)), "the row is full");
++    // free one row slot
++    let i0 = pos(&g, uids[0]).unwrap();
++    g.temp[i0] = None;
++    g.recompute();
++    let at = pos(&g, last).expect("the sixth item is still owned");
++    Some((at < TEMP_SIZE, g.temp.iter().take(TEMP_SIZE).any(|p| p.is_none())))
++}
++
++    #[test]
++    fn overflow_row_refills() {
++        assert_eq!(run(), Some((true, false)));
++    }
++    #[test]
++    fn sold_equipment_refills_same_slot_with_distinct_uid() {
++        let d = Box::leak(Box::new(Data::load(&crate::data::version_dir(), "mode_single_20")));
++        let mut g = Game::new(d, 4242);
++        g.round = 3; g.phase = Phase::Prep; g.ready = false; g.alive = true; g.bond_choice = None;
++        let id = |name: &str| d.chess.iter().position(|c| c.name == name).unwrap() as crate::data::CId;
++        let seller = g.acquire_chess(id("异客"), "test", false, true).unwrap();
++        let target = g.acquire_chess(id("至简"), "test", false, true).unwrap();
++        let tea = d.items.iter().position(|i| i.is_golden && i.name.contains("萨尔贡浓茶")).expect("golden tea") as IId;
++        for _ in 0..2 {
++            let uid = g.acquire_item(tea, "test", true, false, false, true).unwrap();
++            g.equip(uid, seller).unwrap();
++        }
++        for i in (0..d.items.len() as IId).filter(|&i| {
++            let r = d.it(i); r.shop && !r.is_golden && r.item_type == "EQUIP" && !r.name.contains("浓茶")
++        }).take(4) {
++            g.acquire_item(i, "test", true, false, false, true).unwrap();
++        }
++        g.sell(seller).unwrap();
++        let visible = g.temp[4].as_ref().unwrap().uid;
++        let hidden = g.temp_pieces();
++        assert_eq!(hidden.len(), 1);
++        assert!(!g.visible_items().any(|p| p.uid == hidden[0]));
++        assert!(g.equip(hidden[0], target).is_err());
++        g.equip(visible, target).unwrap();
++        assert_eq!(g.piece(target).unwrap().items[0].uid, visible);
++        assert_eq!(g.temp[4].as_ref().unwrap().uid, hidden[0]);
++        assert!(g.temp_pieces().is_empty());
++        assert!(g.hand_slot(Kind::Item).is_none());
++    }
++    #[test]
++    fn pool_and_clocks() {
++        let rules = serde_json::json!({"timeScale": 2.0});
++        let scale = crate::teach::boss_time_scale(&rules);
++        assert_eq!(scale, 1.5);
++        for n in 1..=4 {
++            assert_eq!(crate::realfix::pool_extra(10001., n), Some((10001 * n + 100) as f64));
++        }
++        let seconds = |ticks: f64| ticks * crate::sim::LEADER_DT / scale;
++        assert!((seconds(3600.) - 120.).abs() < 0.00001);
++        assert!((1. - seconds(1800.) / 120. - 0.5).abs() < 0.00001);
++        assert_eq!((seconds(3631.) - 120.).floor(), 1.);
++    }
++}
++
++pub mod wolf_live;

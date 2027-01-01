@@ -1,0 +1,67 @@
+--- a/crates/season/src/pack.rs
++++ b/crates/season/src/pack.rs
+@@ -127,7 +127,8 @@
+     Value::Array(rows.into_iter().map(Value::Array).collect())
+ }
+ 
+-pub struct Pack(Value);
++pub struct Pack(Value, Option<TrainingDefs>);
++include!("lazy_pack.rs");
+ 
+ pub struct PackedField {
+     stage: Value,
+@@ -220,7 +221,7 @@
+         {
+             return Err("invalid season pack".into());
+         }
+-        let pack = Self(p);
++        let pack = Self(p, None);
+         pack.check_timings()?;
+         for gap in pack.gaps() {
+             eprintln!("warning: battle.json: {gap}");
+@@ -376,6 +377,9 @@
+             .ok_or_else(|| format!("missing unit {id}"))
+     }
+     fn definition(&self, index: &Value) -> Result<Value, String> {
++        if let Some(defs)=&self.1 {
++            return defs.get(index.as_u64().ok_or("missing packed definition")? as usize);
++        }
+         index
+             .as_u64()
+             .and_then(|n| self.0["defs"].get(n as usize))
+@@ -666,7 +670,7 @@
+                 "skill": {"trigger": {"conditions": ["ALWAYS"]}}
+             }], "units":{"x":{}},
+             "wave":{}, "stages":{}, "tokenDefaults":{}, "bossBranches":{}
+-        }));
++        }),None);
+         let tables = json!({
+             "config":{"version":{"id":"test"}}, "chess":{"x":{}}, "enemies":{},
+             "stages":{}, "tokens":{}, "waves":{}
+@@ -684,7 +688,7 @@
+             let mut bad = pack.0.clone();
+             *bad["defs"][0].pointer_mut(path).unwrap() = broken;
+             assert!(
+-                Pack(bad).check_timings().unwrap_err().contains(what),
++                Pack(bad,None).check_timings().unwrap_err().contains(what),
+                 "{path}"
+             );
+         }
+@@ -694,7 +698,7 @@
+             data["defs"][0]["skill"]["layers"] = layers;
+             data["defs"][0]["passiveLayers"] = passive;
+             data["wave"]["e"] = json!({"attackTiming": enemy});
+-            Pack(data).gaps().len()
++            Pack(data,None).gaps().len()
+         };
+         let layer =
+             json!([{"attribute":"ATK","layer":"ADDITION","key":"atk","component":"A","part":"1"}]);
+@@ -760,7 +764,7 @@
+             "wave": {},
+             "bossBranches": {},
+             "children": {}
+-        }));
++        }),None);
+         let spec_val = json!({
+             "version": "act3autochess@V3_1_1",
+             "kind": "boss",

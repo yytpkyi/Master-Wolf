@@ -1,0 +1,421 @@
+--- a/src/econ/cands.rs
++++ b/src/econ/cands.rs
+@@ -8,9 +8,6 @@
+ 
+ pub const T_END: u8 = 0; pub const T_BUY: u8 = 1; pub const T_SELL: u8 = 2; pub const T_REFRESH: u8 = 3; pub const T_LEVEL: u8 = 4; pub const T_FREEZE: u8 = 5;
+ pub const T_FIELD: u8 = 6; pub const T_BENCH: u8 = 7; pub const T_EQUIP: u8 = 8; pub const T_OFFER: u8 = 9; pub const T_CARD: u8 = 10; pub const T_LINK: u8 = 11;
+-/// ECON_CMD_CAND=1: use the strategy's command (cands.mjs T.CMD = TYPES.length + 1, after 选择自编's T_DIY = 12); a net needs
+-/// 14 type rows (rl/widen_cmd.py)
+-pub const T_CMD: u8 = 13;
+ pub const BONDS: [&str; 26] = ["yanShip", "sargonShip", "victoriaShip", "kjeragShip", "egirShip", "siracusaShip", "kazimierzShip", "ursusShip", "iberiaShip", "lethaniaShip", "preciShip", "swiftShip", "skillfulShip", "steadShip", "deputShip", "visiShip", "miraShip", "investShip", "raidShip", "indomShip", "maniShip", "emptyShip", "soloShip", "suntShip", "docShip", "arcaneShip"];
+ pub const PIECE_DYN: usize = 8;
+ /// the dyn width the vocab files, the 选择自编 table and every unwidened net have (cands.mjs DYN_BASE)
+@@ -49,10 +46,6 @@
+ /// for room (ECON_OFFER_WAIT, an econ decision with the first offer blocked) holds: its best open slot's tier / 6, and 1 when an
+ /// open operator slot would complete a merge. 0 otherwise.
+ pub fn offer_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_OFFER_FEAT").ok().as_deref() == Some("1")) }
+-/// ECON_CMD_CAND == "1" (2026-12-16): an econ candidate (T_CMD) uses the strategy's command when the live row is a usable
+-/// ACTIVE NO_TARGET command whose use is ported (Game::command_usable_no_target). Off (default): never offered — the nets
+-/// trained so far have 12 / 13 candidate types.
+-pub fn cmd_cand() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("ECON_CMD_CAND").ok().as_deref() == Some("1")) }
+ /// SH_EQUIP_BAN (2026-12-15, analysis only — does the net's 伊比利亚骨刺刀 on 薇薇安娜 habit still pay?): a comma list
+ /// of `item:chess` id prefixes (e.g. `chess_item_3_14:chess_char_5_11`); no equip candidate puts a matching item on a matching
+ /// operator. Unset (the default): no change.
+@@ -68,20 +61,19 @@
+ const LEADER_PAIRS: [&str; 10] = ["1000/25", "1100/60", "700/50", "500/50", "1030/20", "800/40", "600/30", "800/30", "1000/10", "1200/30"];
+ 
+ #[derive(Clone, Debug, PartialEq)]
+-pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Offer(usize), Equip(u32, u32), Link(u32, u32), Bench(u32), Field(u32), Card(usize), Destroy(u32),
++pub enum Act { End, SkipOffer, Refresh, Level, Freeze, Buy(usize), Sell(u32), Offer(usize), Equip(u32, u32, Option<usize>), Link(u32, u32), Bench(u32), Field(u32), Card(usize), Destroy(u32),
+     /// 选择自编 (crate::diy): bring candidate (tier index, candidate index) of the table / stop bringing this tier
+-    Diy(usize, usize), DiyStop,
+-    /// ECON_CMD_CAND: use the live NO_TARGET command (crate::command use_command; 小贾斯汀 私募基金)
+-    Command }
++    Diy(usize, usize), DiyStop }
+ impl Act {
+     pub fn kind(&self) -> &'static str {
+-        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop", Act::Command => "command" }
++        match self { Act::End => "end", Act::SkipOffer => "skipOffer", Act::Refresh => "refresh", Act::Level => "level", Act::Freeze => "freeze", Act::Buy(_) => "buy", Act::Sell(_) => "sell", Act::Offer(_) => "offer", Act::Equip(..) => "equip", Act::Link(..) => "link", Act::Bench(_) => "bench", Act::Field(_) => "field", Act::Card(_) => "card", Act::Destroy(_) => "destroy", Act::Diy(..) => "diy", Act::DiyStop => "diyStop" }
+     }
+     pub fn json(&self) -> String {
+         match self {
+             Act::Buy(i) | Act::Offer(i) | Act::Card(i) => json!({"kind": self.kind(), "idx": i}).to_string(),
+             Act::Sell(u) | Act::Bench(u) | Act::Field(u) | Act::Destroy(u) => json!({"kind": self.kind(), "uid": u}).to_string(),
+-            Act::Equip(i, t) => json!({"kind": "equip", "item": i, "target": t}).to_string(),
++            Act::Equip(i, t, None) => json!({"kind":"equip","item":i,"target":t}).to_string(),
++            Act::Equip(i, t, Some(slot)) => json!({"kind":"equip","item":i,"target":t,"replace_slot":slot}).to_string(),
+             Act::Link(s, t) => json!({"kind": "link", "source": s, "target": t}).to_string(),
+             _ => json!({"kind": self.kind()}).to_string(),
+         }
+@@ -112,7 +104,7 @@
+     pub fn cctx(&self, tabs: &Tabs) -> Ctx {
+         let n = self.d.chess.len();
+         let mut c = Ctx { normal: vec![0; n], elite: vec![false; n], owned: vec![false; n], board_bases: vec![0; n], pair: String::new() };
+-        for uid in self.all_chess() { let p = self.piece(uid).unwrap(); let b = self.d.base_chess(p.id) as usize; c.owned[b] = true; if self.d.ch(p.id).is_golden { c.elite[b] = true; } else { c.normal[b] += 1; } }
++        for uid in self.visible_chess() { let p = self.piece(uid).unwrap(); let b = self.d.base_chess(p.id) as usize; c.owned[b] = true; if self.d.ch(p.id).is_golden { c.elite[b] = true; } else { c.normal[b] += 1; } }
+         for (_, p) in &self.board.v { if p.kind == Kind::Chess { c.board_bases[self.d.base_chess(p.id) as usize] += 1; } }
+         c.pair = self.boss_pair_key(tabs);
+         c
+@@ -138,7 +130,7 @@
+         out[o + 2] = (items_len as f64 / 2.0) as f32;
+         out[o + 3] = (ctx.normal[b] as f64 / 3.0) as f32;
+         out[o + 4] = if ctx.elite[b] { 1.0 } else { 0.0 };
+-        out[o + 5] = if loc == "shop" { if self.completes_chess_merge(id) { 1.0 } else { 0.0 } } else { 0.0 };
++        out[o + 5] = if loc == "shop" { if self.visible_merge(id, &ctx.normal) { 1.0 } else { 0.0 } } else { 0.0 };
+         out[o + 6] = lg(tabs.t0(&self.tab_key(id), &ctx.pair)) as f32;
+         out[o + 7] = if loc == "shop" { (slot_price / 6.0) as f32 } else { let sp = match sell_piece { Some(p) => self.sell_price_of(p), None => self.d.sell_price(id) }; ((if sp != 0.0 && !sp.is_nan() { sp } else { 0.0 }) / 6.0) as f32 };
+     }
+@@ -173,10 +165,10 @@
+         if let Some((_, fresh, free)) = self.morph_state(id, items) { out[o + if !fresh.is_empty() { 2 } else if free { 0 } else { 1 }] = 1.0; }
+     }
+     /// morphEquip: what putting item `it` on piece `p` does to its 变形同构体 bonds (block 0–37)
+-    fn morph_equip(&self, p: &Piece, it: &Piece, mc: &mut MorphCache, out: &mut Dy) {
++    fn morph_equip(&self, p: &Piece, it: &Piece, old: Option<usize>, mc: &mut MorphCache, out: &mut Dy) {
+         let d = self.d;
+         let items0: Vec<u16> = p.items.iter().map(|x| x.id).collect();
+-        let mut items1 = items0.clone(); items1.push(it.id);
++        let mut items1 = items0.clone(); if let Some(i)=old { items1.remove(i); } items1.push(it.id);
+         let (g1, fresh1, free1) = match self.morph_state(p.id, &items1) { Some(s) => s, None => return };
+         let o = MORPH_OFF;
+         if fresh1.is_empty() { out[o + if free1 { 11 } else { 10 }] = 1.0; }
+@@ -197,9 +189,9 @@
+         if mc.now.is_none() { mc.now = Some(self.compute_bonds()); }
+         let now = mc.now.as_ref().unwrap();
+         let mut board = self.board.clone();
+-        for x in board.v.iter_mut() { if x.1.uid == p.uid { x.1.items.push(it.clone()); } }
++        for x in board.v.iter_mut() { if x.1.uid == p.uid { if let Some(i)=old { x.1.items.remove(i); } x.1.items.push(it.clone()); } }
+         let mut hand = self.hand.clone();
+-        for q in hand.iter_mut().flatten() { if q.uid == p.uid { q.items.push(it.clone()); } }
++        for q in hand.iter_mut().flatten() { if q.uid == p.uid { if let Some(i)=old { q.items.remove(i); } q.items.push(it.clone()); } }
+         let after = crate::bonds::compute_bonds(d, &board, &hand, &self.layers, &self.bond_count_bonus);
+         for &b in &fresh {
+             let (x, y) = match (now[b as usize], after[b as usize]) { (Some(x), Some(y)) => (x, y), _ => continue };
+@@ -284,6 +276,9 @@
+     }
+     /// enumerate(m, ps, ctx, 'econ', extra)
+     pub fn enumerate_econ(&mut self, tabs: &Tabs, gn: &Gains, ctx: &Ctx, ex: &EnumExtra) -> Vec<Cand> {
++        self.wolf_econ(tabs,gn,ctx,ex,false)
++    }
++    pub(crate) fn wolf_econ(&mut self, tabs: &Tabs, gn: &Gains, ctx: &Ctx, ex: &EnumExtra, replace: bool) -> Vec<Cand> {
+         let d = self.d;
+         let morph = morph_on();
+         let mut out = vec![];
+@@ -293,15 +288,10 @@
+         if shop_open && (self.shop.free_refreshes > 0 || self.funds >= 1.0) { let mut c = cand(T_REFRESH, Act::Refresh); self.misc(&mut c, 0.0, if self.shop.free_refreshes > 0 { 0.0 } else { 1.0 }, hand_free); out.push(c); }
+         if shop_open && self.shop.level < d.max_shop_level() && self.funds >= crate::jsmath::max(0.0, self.shop.upgrade_price) { let mut c = cand(T_LEVEL, Act::Level); self.misc(&mut c, 0.0, crate::jsmath::max(0.0, self.shop.upgrade_price), hand_free); out.push(c); }
+         if shop_open && !self.shop.frozen && !ex.froze { let mut c = cand(T_FREEZE, Act::Freeze); self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
+-        // ECON_CMD_CAND: the command (refresh-style misc: its cost, 0 for 小贾斯汀); not held by a waiting offer's shop lock
+-        if cmd_cand() { if let Some(e) = self.command_usable_no_target() { let cost = self.command.as_ref().and_then(|c| c.records.iter().find(|r| r.effect_id == e)).map(|r| r.current_cost).unwrap_or(0.0); let mut c = cand(T_CMD, Act::Command); self.misc(&mut c, 0.0, cost, hand_free); out.push(c); } }
+         for i in 0..if shop_open { self.shop.slots.len() } else { 0 } {
+             let s = match &self.shop.slots[i] { Some(s) if !s.sold => s.clone(), _ => continue };
+             let price = self.price_of(&s);
+             if price > self.funds { continue; }
+-            // The real game's buy refuses a full hand even when this copy would complete a merge
+-            // (player.rs::buy_js returns ERR_HAND_FULL before acquire_chess). Never offer a Buy the
+-            // runtime is guaranteed to reject: the policy would otherwise waste a decision on it.
+             if self.hand_slot(s.kind).is_none() { continue; }
+             let mut c = cand(T_BUY, Act::Buy(i));
+             if s.kind == Kind::Chess {
+@@ -317,8 +307,8 @@
+         let bench_chess: Vec<Piece> = self.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
+         // SH_ITEM_ROW: the overflow queue's items cannot be equipped (or destroyed); they wait for a row slot
+         let overflow: Vec<u32> = self.temp.iter().skip(TEMP_SIZE).flatten().map(|p| p.uid).collect();
+-        let bench_items: Vec<Piece> = self.item_cards().into_iter().filter(|p| !crate::game::item_row_only() || !overflow.contains(&p.uid)).cloned().collect();
+-        let temp_chess: Vec<Piece> = self.temp.iter().skip(TEMP_SIZE).flatten().filter(|p| p.kind == Kind::Chess).cloned().collect();
++        let bench_items: Vec<Piece> = self.visible_items().cloned().collect();
++        
+         let fielded: Vec<Piece> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.clone()).collect();
+         for (p, loc) in bench_chess.iter().map(|p| (p, "hand")).chain(fielded.iter().map(|p| (p, "board"))) {
+             let mut c = cand(T_SELL, Act::Sell(p.uid));
+@@ -339,13 +329,6 @@
+             for p in bench_items.iter().filter(|p| !overflow.contains(&p.uid)) {
+                 let mut c = cand(T_SELL, Act::Destroy(p.uid)); c.i = tabs.vocab.item_idx[p.id as usize]; self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c);
+             }
+-        }
+-        for p in &temp_chess {
+-            let mut c = cand(T_SELL, Act::Sell(p.uid)); c.a = tabs.vocab.chess_idx[p.id as usize];
+-            let mut dy = c.dy; self.piece_dyn(tabs, p.id, p.items.len(), Some(p), "temp", 0.0, ctx, &mut dy, 0);
+-            if morph { let items: Vec<u16> = p.items.iter().map(|x| x.id).collect(); self.morph_piece(p.id, &items, &mut dy, MP_A); }
+-            c.dy = dy;
+-            self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c);
+         }
+         if self.deploy_count() < self.deploy_cap() {
+             for p in &bench_chess {
+@@ -391,63 +374,107 @@
+         for it in &bench_items {
+             let rec = d.it(it.id);
+             if rec.item_type != "EQUIP" { continue; }
+-            let rejects_golden_target = Self::equip_rejects_golden_target(&rec.raw);
++            let rejects = Self::equip_rejects_golden_target(&rec.raw);
+             for (p, loc) in &targets {
++                if rejects && d.ch(p.id).is_golden { continue; }
+                 let cap = d.equip_slots(p.id) as usize;
+                 let consume = rec.kind.as_deref().map(|k| k.starts_with("consume_on_equip")).unwrap_or(false);
+-                if !consume && p.items.len() >= cap { continue; }
+-                // 博士投影的两种形态（普通/金）在 Hook::Equip 里都会对已精锐目标返回 BAD_TARGET
+-                // （effects.rs: equip_round_start_upgrade_char / use_equip_upgrade_char）。
+-                // 先过滤掉必然回滚的候选，避免策略尝试不可能执行的装备动作。
+-                if rejects_golden_target && d.ch(p.id).is_golden { continue; }
++                let full = p.items.len() >= cap;
++                if full && (!replace && !consume || cap == 0) { continue; }
+                 // 信标: not on a 自选 piece (the game refuses it)
+                 if self.diy.as_ref().map(|s| !s.roster.is_empty()).unwrap_or(false) && d.ch(p.id).is_diy && d.item_forbids_diy(it.id) { continue; }
+                 if equip_ban().iter().any(|(a, b)| rec.id.starts_with(a.as_str()) && d.ch(p.id).id.starts_with(b.as_str())) { continue; }
+-                let mut c = cand(T_EQUIP, Act::Equip(it.uid, p.uid));
++                for slot in 0..if replace && full { cap } else { 1 } {
++                let old = (replace && full).then_some(slot);
++                if old.is_some() && p.items[..slot].iter().any(|x| x.id == p.items[slot].id) { continue; }
++                let mut c = cand(T_EQUIP, Act::Equip(it.uid, p.uid, old));
+                 c.i = tabs.vocab.item_idx[it.id as usize]; c.b = tabs.vocab.chess_idx[p.id as usize];
+                 let items: Vec<u16> = p.items.iter().map(|x| x.id).collect();
+                 let mut dy = c.dy; self.piece_dyn(tabs, p.id, p.items.len(), Some(p), loc, 0.0, ctx, &mut dy, PIECE_DYN);
+                 if *loc == "board" {
+                     let before = self.piece_bonds_c(p.id, &items, None);
+-                    let gained: Vec<BId> = self.piece_bonds_c(p.id, &items, Some(it.id)).into_iter().filter(|x| !before.contains(x)).collect();
++                    let gained: Vec<BId> = self.piece_bonds_c(p.id, &items.iter().enumerate().filter(|(j,_)| Some(*j)!=old).map(|(_,v)| *v).collect::<Vec<_>>(), Some(it.id)).into_iter().filter(|x| !before.contains(x)).collect();
+                     if !gained.is_empty() { self.bond_delta(p.id, &[], 1, ctx, true, &mut dy, 2 * PIECE_DYN, Some(&gained)); }
+                 }
+-                if morph { self.morph_piece(p.id, &items, &mut dy, MP_B); if !consume { self.morph_equip(p, it, &mut mc, &mut dy); } }
+-                c.dy = dy;
+-                self.misc(&mut c, 0.0, 0.0, hand_free);
+-                out.push(c);
++                if morph { self.morph_piece(p.id, &items, &mut dy, MP_B); if !consume { self.morph_equip(p, it, old, &mut mc, &mut dy); } }
++                c.dy = dy; self.misc(&mut c, 0.0, 0.0, hand_free); out.push(c); }
+             }
+         }
+         self.diy_y(tabs, &mut out);
+         out
+     }
+-
+-    /// Whether an equipment's Hook::Equip handler refuses an already-golden target.
+-    /// Mirrors effects.rs `equip_round_start_upgrade_char` / `use_equip_upgrade_char` (both return BAD_TARGET
+-    /// for is_golden targets). Candidate enumeration must share this legality check with the runtime; otherwise
+-    /// the model is offered an EQUIP action that equip() rolls back.
++    /// apply(m, ps, c) → ok
+     fn equip_rejects_golden_target(raw: &serde_json::Value) -> bool {
+         raw.get("buffs").and_then(serde_json::Value::as_array).map(|a| a.iter().any(|b| {
+             matches!(b.get("key").and_then(serde_json::Value::as_str),
+                 Some("equip_round_start_upgrade_char") | Some("use_equip_upgrade_char"))
+         })).unwrap_or(false)
+     }
+-    /// apply(m, ps, c) → ok
++    pub(crate) fn prep_field_tile(&mut self, uid: u32) -> Option<Key> {
++        self.gate().ok()?;
++        let Loc::Hand(slot) = self.find(uid)? else { return None; };
++        let piece = self.hand[slot].as_ref()?.clone();
++        match piece.kind {
++            Kind::Chess if self.deploy_count() < self.deploy_cap() => (),
++            Kind::Token if self.board.v.iter().any(|(_,op)| op.kind == Kind::Chess && Some(op.uid) == piece.owner_uid) => (),
++            _ => return None,
++        }
++        for r in 9..=12 {
++            for c in 2..=10 {
++                if !self.board.has((r, c)) && self.legal(&piece, r, c, None) { return Some((r, c)); }
++            }
++        }
++        None
++    }
++
++    // The hybrid policy has no Link actions. Reuse that embedding for reserve summons.
++    pub(crate) fn reserve_summons(&mut self, tabs: &Tabs, ctx: &Ctx, out: &mut Vec<Cand>) {
++        if self.hand_slot(Kind::Chess).is_some() { return; }
++        for slot in 0..self.hand.len() {
++            let Some(token) = self.hand[slot].as_ref().filter(|p| p.kind == Kind::Token).cloned() else { continue };
++            if self.prep_field_tile(token.uid).is_none() { continue; }
++            let Some(op) = token.owner_uid.and_then(|uid| self.piece(uid)).cloned() else { continue };
++            let mut c = cand(T_LINK, Act::Field(token.uid));
++            c.a = tabs.vocab.chess_idx[op.id as usize];
++            self.piece_dyn(tabs, op.id, op.items.len(), Some(&op), "board", 0., ctx, &mut c.dy, 0);
++            self.misc(&mut c, 0., 0., 0.);
++            let count = token.count.unwrap_or(1).max(1);
++            c.dy[PIECE_DYN] = count as f32 / 4.;
++            c.dy[PIECE_DYN+1] = if count == 1 { 1. } else { 0. };
++            if let Some(i) = self.d.econ().placeable_tokens(op.id).iter().position(|(id,_)| *id == token.id) {
++                c.dy[PIECE_DYN+2+i.min(5)] = 1.;
++            }
++            out.push(c);
++        }
++    }
++
+     pub fn apply_cand(&mut self, act: &Act) -> bool {
+         match act {
+             Act::End | Act::SkipOffer => true,
+             Act::Refresh => self.refresh().is_ok(),
+             Act::Level => self.level_up().is_ok(),
+             Act::Freeze => self.freeze().is_ok(),
+-            Act::Command => match self.command_usable_no_target() { Some(e) => self.use_command(e).is_ok(), None => false },
+             Act::Buy(i) => self.buy(*i).is_ok(),
+             Act::Sell(u) => self.sell(*u).is_ok(),
+             Act::Destroy(u) => self.destroy_item(*u),
+             Act::Offer(i) => self.pick_reward(*i).is_ok(),
+-            Act::Equip(i, t) => self.equip(*i, *t).is_ok(),
++            Act::Equip(i, t, slot) => {
++                if let Some(s) = *slot {
++                    let Some(p) = self.piece(*t) else {return false};
++                    if s >= p.items.len() || p.items.len() != self.d.equip_slots(p.id) as usize {return false}
++                    // The native attach/take_replaced consumes the first item. Preserve relative order.
++                    self.piece_mut(*t).unwrap().items[..=s].rotate_right(1);
++                    let result = self.equip(*i,*t);
++                    if result.is_err() { self.piece_mut(*t).unwrap().items[..=s].rotate_left(1); }
++                    result.is_ok()
++                } else {self.equip(*i,*t).is_ok()}
++            },
+             Act::Link(s, t) => { if let Some(x) = self.econ_links.iter_mut().find(|x| x.0 == *s) { x.1 = *t; } else { self.econ_links.push((*s, *t)); } true }
+             Act::Bench(u) => { match self.hand.iter().position(|x| x.is_none()) { Some(i) => self.move_to_hand(*u, i).is_ok(), None => false } }
+             Act::Field(u) => {
++                if self.find(*u).is_some_and(|loc| matches!(loc, Loc::Hand(_))) {
++                    return self.prep_field_tile(*u).is_some_and(|(r, c)| self.move_to_board(*u, r, c, Dir::Right).is_ok());
++                }
+                 if self.find(*u).is_none() { return false; }
+                 for r in 9..=12 { for col in 2..=10 { if self.board.has((r, col)) { continue; } if self.move_to_board(*u, r, col, Dir::Right).is_ok() { return true; } } }
+                 false
+@@ -547,11 +574,94 @@
+     fn load() -> Option<(&'static Data, &'static Tabs, &'static Gains)> {
+         if std::env::var("ECON_VERSION").is_err() { std::env::set_var("ECON_VERSION", "act3autochess@V3_1_1"); }
+         let dir = crate::data::version_dir();
+-        if !std::path::Path::new(&dir).exists() { eprintln!("skip: no data at {}", dir); return None; }
++        if !std::path::Path::new(&dir).exists() { panic!("missing data: {}", dir); }
+         let d: &'static Data = Box::leak(Box::new(Data::load(&dir, "mode_single_20")));
+         let tabs: &'static Tabs = Box::leak(Box::new(Tabs::load(d)));
+         let gains: &'static Gains = Box::leak(Box::new(Gains::load(d)));
+         Some((d, tabs, gains))
++    }
++
++    #[test]
++    fn overflow_chess_visibility() {
++        let (d,tabs,gains) = load().unwrap();
++        let mut g = prep(d);
++        let ns = normals(d,&g);
++        let pair = ns[0];
++        for &id in &ns {
++            if g.hand_slot(Kind::Chess).is_none() { break; }
++            g.acquire_chess(id,"test",false,true).unwrap();
++        }
++        assert!(g.hand_slot(Kind::Chess).is_none());
++        let observe = |g: &mut Game| {
++            let actions = econ(g,tabs,gains);
++            let ctx = g.cctx(tabs);
++            let t = g.tokens(tabs,&ctx,&Default::default(),"econ",None,&actions);
++            (t.i,t.f,t.ptr,actions.iter().map(|c| (c.act.clone(),c.dy)).collect::<Vec<_>>())
++        };
++        let before = observe(&mut g);
++        let hidden = g.acquire_chess(pair,"reward",false,true).unwrap();
++        assert!(g.temp_pieces().contains(&hidden));
++        assert!(g.completes_chess_merge(pair));
++        assert!(!g.visible_merge(pair,&g.cctx(tabs).normal));
++        assert_eq!(before,observe(&mut g));
++        let other = g.hand.iter().flatten().find(|p| p.kind==Kind::Chess && p.id!=pair).unwrap().uid;
++        g.sell(other).unwrap();
++        assert!(g.visible_chess().contains(&hidden));
++        assert!(g.visible_merge(pair,&g.cctx(tabs).normal));
++        assert!(econ(&mut g,tabs,gains).iter().any(|c| c.act==Act::Sell(hidden)));
++    }
++
++    #[test]
++    fn overflow_equipment_knowledge() {
++        let (d,tabs,gains) = load().unwrap();
++        let mut g = prep(d);
++        let ids: Vec<_> = (0..d.items.len() as IId).filter(|&i| {
++            let r = d.it(i);
++            r.shop && !r.is_golden && r.item_type=="EQUIP" && r.raw["canFuse"] != true && g.item_can_gain(i)
++        }).take(7).collect();
++        for &id in &ids[..5] { g.acquire_item(id,"buy",true,false,false,true).unwrap(); }
++        let observe = |g: &mut Game| {
++            let actions = econ(g,tabs,gains);
++            let ctx = g.cctx(tabs);
++            let t = g.tokens(tabs,&ctx,&Default::default(),"econ",None,&actions);
++            (t.i,t.f,t.ptr,actions.iter().map(|c| c.act.clone()).collect::<Vec<_>>())
++        };
++        let baseline = observe(&mut g);
++        let hidden = g.grant_item(ids[5],true,"choice").unwrap();
++        assert_eq!(baseline, observe(&mut g));
++        let known = g.acquire_item(ids[6],"choice",true,false,false,false).unwrap();
++        assert_eq!(baseline, observe(&mut g));
++        g.temp[0] = None;
++        g.recompute();
++        assert_eq!(g.temp[0].as_ref().unwrap().uid,hidden);
++        assert_eq!(g.temp_pieces(),vec![known]);
++        g.resolve_stash();
++        assert!(g.piece(known).is_none());
++        assert!(g.piece(hidden).is_some());
++
++        // A sale returns a known item. Force the random drop to match it.
++        let mut g = prep(d);
++        let item = ids.iter().copied().find(|&id| g.item_mergeable(id)).unwrap();
++        let seller = g.acquire_chess(normals(d,&g)[0],"test",false,true).unwrap();
++        let uid = g.acquire_item(item,"buy",true,false,false,true).unwrap();
++        g.equip(uid,seller).unwrap();
++        for &id in ids.iter().filter(|&&id| id!=item).take(5) {
++            g.acquire_item(id,"buy",true,false,false,true).unwrap();
++        }
++        g.sell(seller).unwrap();
++        assert_eq!(g.temp_pieces(),vec![uid]);
++        let mut plain = g.clone();
++        plain.resolve_stash();
++        let visible = observe(&mut plain);
++        assert_eq!(visible,observe(&mut g));
++        let merged = g.grant_item(item,true,"choice").unwrap();
++        assert!(d.it(g.piece(merged).unwrap().id).is_golden);
++        assert_eq!(g.temp_pieces(),vec![merged]);
++        assert_eq!(visible,observe(&mut g));
++        g.temp[0] = None;
++        g.recompute();
++        assert_eq!(g.temp[0].as_ref().unwrap().uid,merged);
++        assert_ne!(visible.0,observe(&mut g).0);
+     }
+     /// a fresh seat in the round-3 prep
+     fn prep(d: &'static Data) -> Game<'static> {
+@@ -568,6 +678,44 @@
+     /// shop operators: visible, not elite, not 自选, with a price, not banned
+     fn normals(d: &Data, g: &Game) -> Vec<CId> {
+         (0..d.chess.len() as CId).filter(|&c| { let r = d.ch(c); r.visible && !r.is_golden && !r.is_diy && !r.is_hidden && r.tier.is_some() && r.price.is_some() && !g.banned_chess.contains(&c) && !g.chess_excluded(c) }).collect()
++    }
++
++    #[test]
++
++    fn reserve_stack_unlocks_buy_only_after_last_charge() {
++        let (d, tabs, gains) = load().unwrap();
++        let mut g = prep(d);
++        g.wave = Some(crate::waves::build_normal_wave(d, &g.setup, g.round));
++        let ns = normals(d, &g);
++        let owner = *ns.iter().find(|&&id| d.econ().placeable_tokens(id).iter().any(|(t,_)|
++            !d.econ().token_owner_range(*t) && !d.econ().token_owner_range_outside(*t))).unwrap();
++        let uid = g.acquire_chess(owner, "test", false, true).unwrap();
++        assert!(g.apply_cand(&Act::Field(uid)));
++        let token = g.hand.iter_mut().flatten().find(|p| p.kind == Kind::Token).unwrap();
++        token.count = Some(2);
++        let tid = token.uid;
++        let mut options = Vec::new();
++        g.reserve_summons(tabs, &g.cctx(tabs), &mut options);
++        assert!(options.is_empty());
++        for &id in &ns {
++            if g.hand_slot(Kind::Chess).is_none() { break; }
++            if id != owner { g.acquire_chess(id, "test", false, true); }
++        }
++        let id = ns[0];
++        g.shop.slots = vec![Some(Slot { kind: Kind::Chess, id, base_price: 1., frozen: false, sold: false })];
++        let buys = |g: &mut Game| econ(g,tabs,gains).iter().any(|c| c.act == Act::Buy(0));
++        let before = g.deploy_count();
++        for n in [2,1] {
++            assert!(!buys(&mut g));
++            options.clear();
++            g.reserve_summons(tabs, &g.cctx(tabs), &mut options);
++            let c = options.iter().find(|c| c.act == Act::Field(tid)).unwrap();
++            assert_eq!(c.t, T_LINK);
++            assert_eq!(c.dy[PIECE_DYN+1], if n == 1 {1.} else {0.});
++            assert!(g.apply_cand(&c.act));
++            assert_eq!(g.deploy_count(), before);
++        }
++        assert!(buys(&mut g));
+     }
+ 
+     #[test]
+@@ -601,7 +749,7 @@
+             let nu = g.acquire_chess(normal, "test", false, true).expect("normal");
+             let eu = g.acquire_chess(elite, "test", false, true).expect("elite");
+             let iu = g.acquire_item(proj, "test", true, true, false, true).expect("博士投影");
+-            let eq: Vec<(u32, u32)> = econ(&mut g, tabs, gains).into_iter().filter_map(|c| match c.act { Act::Equip(i, t) if i == iu => Some((i, t)), _ => None }).collect();
++            let eq: Vec<(u32, u32)> = econ(&mut g, tabs, gains).into_iter().filter_map(|c| match c.act { Act::Equip(i, t, _) if i == iu => Some((i, t)), _ => None }).collect();
+             assert!(!eq.iter().any(|&(_, t)| t == eu), "{}: an equip candidate onto an elite", d.it(proj).id);
+             assert!(eq.iter().any(|&(_, t)| t == nu), "{}: no equip candidate onto the normal operator", d.it(proj).id);
+             assert!(g.equip(iu, eu).is_err(), "{}: the engine equips it onto an elite", d.it(proj).id);

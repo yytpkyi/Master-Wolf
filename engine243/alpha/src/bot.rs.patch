@@ -1,0 +1,157 @@
+--- a/src/bot.rs
++++ b/src/bot.rs
+@@ -96,7 +96,7 @@
+ /// SH_SUMMON_PLACE == "1" (Game::place_summons)
+ pub fn summon_place_on() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_SUMMON_PLACE").ok().as_deref() == Some("1")) }
+ /// a summon's range grid: tokens.json variants[owner] (the golden owner's _a form too), else the token's own, else its tile
+-fn summon_range(d: &Data, tid: u16, owner: Option<CId>) -> Vec<(i32, i32)> {
++pub(crate) fn summon_range(d: &Data, tid: u16, owner: Option<CId>) -> Vec<(i32, i32)> {
+     let t = d.file("tokens").map(|f| f.get("tokens").unwrap_or(f)).and_then(|f| f.get(d.token_ids.get(tid as usize).map(|s| s.as_str()).unwrap_or("")));
+     let grid = |v: Option<&Value>| -> Option<Vec<(i32, i32)>> {
+         let a = v?.as_array()?; let g: Vec<(i32, i32)> = a.iter().filter_map(|x| { let x = x.as_array()?; Some((x.first()?.as_i64()? as i32, x.get(1)?.as_i64()? as i32)) }).collect();
+@@ -311,23 +311,59 @@
+         let d = self.d;
+         let model = self.field_model();
+         let gw = |k: Key| model.ground.iter().find(|x| x.0 == k).map(|x| x.1).unwrap_or(0.0);
+-        let stacks: Vec<u32> = self.hand.iter().chain(self.temp.iter()).flatten().filter(|p| p.kind == Kind::Token).map(|p| p.uid).collect();
++        let stacks: Vec<u32> = self.hand.iter().flatten().filter(|p| p.kind == Kind::Token).map(|p| p.uid).collect();
+         for su in stacks {
+             let n = self.piece(su).map(|p| p.count.unwrap_or(1).max(1)).unwrap_or(0);
+             for _ in 0..n {
+                 let p = match self.piece(su) { Some(p) if p.kind == Kind::Token => p.clone(), _ => break };
+                 if matches!(self.find(su), Some(Loc::Board(_)) | None) { break; }
+-                if crate::teach::summon_no_sim(d, p.id) { break; }   // 2026-12-18: no battle kit for it as a board piece yet (teach::SUMMON_NO_SIM)
+                 let owner = p.owner_uid.and_then(|o| self.piece(o)).map(|o| o.id);
++                let token_id = d.token_ids[p.id as usize].as_str();
+                 let rg = summon_range(d, p.id, owner);
+                 let cls = d.econ().token_place_class(p.id);
+                 let map = self.deploy_map_now();
++                // JS supportSpot for Catherine, and the same facing rule for Roberta's melee-target machines.
++                if matches!(token_id, "token_10041_cathy_catsld" | "token_10018_robrta_mach") {
++                    let melee_only = token_id == "token_10018_robrta_mach";
++                    let faced: Vec<Key> = self.board.v.iter().filter(|(_, q)| q.kind == Kind::Token && q.id == p.id)
++                        .map(|(k, q)| { let (r,c) = rotate_offset(0,1,q.dir.unwrap_or(Dir::Right)); (k.0+r,k.1+c) }).collect();
++                    let mut ops: Vec<(Key,CId)> = self.board.v.iter().filter(|(k,q)| q.kind == Kind::Chess && !faced.contains(k)
++                        && (!melee_only || d.econ().chess_base_pos(q.id) == "melee")).map(|(k,q)| (*k,q.id)).collect();
++                    ops.sort_by(|(ka,a),(kb,b)| is_blocker(d,*b).cmp(&is_blocker(d,*a))
++                        .then_with(|| dps_of(d,*b).total_cmp(&dps_of(d,*a)))
++                        .then_with(|| format!("{},{}",ka.0,ka.1).cmp(&format!("{},{}",kb.0,kb.1))));
++                    let mut placed = false;
++                    'ops: for (k,_) in ops {
++                        for (dr,dc,dir) in [(0,-1,Dir::Right),(1,0,Dir::Down),(-1,0,Dir::Up),(0,1,Dir::Left)] {
++                            let (r,c) = (k.0+dr,k.1+dc);
++                            if !self.board.has((r,c)) && crate::player::can_place(&map,cls,r,c) && self.move_to_board(su,r,c,dir).is_ok() {
++                                placed = true; break 'ops;
++                            }
++                        }
++                    }
++                    if !placed { break; }
++                    continue;
++                }
++                let ally_support = matches!(token_id, "token_10017_skadi2_dedant" | "token_10066_closur_ourbase");
++                let covered_by_owner: Vec<Key> = if token_id == "token_10017_skadi2_dedant" {
++                    self.board.v.iter().find(|(_,q)| Some(q.uid) == p.owner_uid).map(|(k,q)| {
++                        range_grid(d,q.id).iter().map(|&(dr,dc)| { let (r,c) = rotate_offset(dr,dc,q.dir.unwrap_or(Dir::Right)); (k.0+r,k.1+c) }).collect()
++                    }).unwrap_or_default()
++                } else { vec![] };
+                 let mut cands: Vec<(f64, Key, Dir)> = vec![];
+                 for r in (FIELD_R0..=FIELD_R1).rev() {
+                     for col in FIELD_C0..=FIELD_C1 {
+                         if !crate::player::can_place(&map, cls, r, col) || self.board.has((r, col)) { continue; }
+                         for dir in [Dir::Right, Dir::Up, Dir::Down, Dir::Left] {
+-                            let v: f64 = rg.iter().map(|&(dr, dc)| { let (a, b) = rotate_offset(dr, dc, dir); gw((r + a, col + b)) }).sum();
++                            let cover: Vec<Key> = rg.iter().map(|&(dr,dc)| { let (a,b) = rotate_offset(dr,dc,dir); (r+a,col+b) }).collect();
++                            let road: f64 = cover.iter().map(|&k| gw(k)).sum();
++                            let v = if ally_support {
++                                let allies = self.board.v.iter().filter(|(k,q)| q.kind == Kind::Chess && cover.contains(k) && !covered_by_owner.contains(k)).count();
++                                allies as f64 * 100.0 + road
++                            } else if token_id == "token_10027_ironmn_pile3" {
++                                let (dr,dc) = rotate_offset(0,-1,dir);
++                                road + if self.board.get((r+dr,col+dc)).is_some_and(|q| q.kind == Kind::Chess) { 1.0 } else { 0.0 }
++                            } else { road };
+                             cands.push((v, (r, col), dir));
+                         }
+                     }
+@@ -442,11 +478,7 @@
+ 
+ impl<'d> Game<'d> {
+     /// bountyKillChance(m, ps, card): the own board's exposure model against one enemy of the card
+-    pub fn bounty_kill_chance(&mut self, card: &Value) -> f64 { self.kill_chance_impl(card, false) }
+-    /// ECON_STAKE (2026-12-18): bounty_kill_chance with tokens on the board left out (the battle-skip settle runs after the
+-    /// layout, when placed summons may stand there)
+-    pub fn bounty_kill_chance_lax(&mut self, card: &Value) -> f64 { self.kill_chance_impl(card, true) }
+-    fn kill_chance_impl(&mut self, card: &Value, _lax: bool) -> f64 {
++    pub fn bounty_kill_chance(&mut self, card: &Value) -> f64 {
+         let d = self.d;
+         let key = match card.get("enemyKey").and_then(|x| x.as_str()) { Some(k) => k.to_string(), None => return 0.5 };
+         let e = match d.rec("enemies", &key) { Some(e) => e, None => return 0.5 };
+@@ -466,8 +498,30 @@
+         let tile_time = crate::jsmath::max(0.4, crate::jsmath::min(6.0, 1.0 / (speed * 0.5)));
+         let mut units: Vec<(Unit, f64)> = vec![];
+         for (k, p) in &self.board.v {
+-            // 2026-12-18: a summon standing on the board (SH_SUMMON_PLACE / a layout that fielded it — neither exists in the JS
+-            // reference, which never has one here) adds nothing to the estimate, lax or not; before, the strict path stopped the game
++            if p.kind == Kind::Token {
++                // bot.js bountyKillChance also uses a token's base record in the exposure estimate.
++                let Some(rec) = d.file("tokens").and_then(|f| f.get("tokens").unwrap_or(f).get(&d.token_ids[p.id as usize])) else { continue; };
++                let st = &rec["stats"];
++                let num = |k: &str| st.get(k).and_then(|x| x.as_f64());
++                let attack = rec["attackKind"].as_str();
++                let dmg = rec["dmgType"].as_str();
++                let heal = attack == Some("heal") || dmg == Some("heal");
++                let atk = nz(num("atk"), 0.0);
++                let interval = crate::jsmath::max(0.2, nz(num("bat"), 1.0) * 100.0 / crate::jsmath::max(20.0, nz(num("aspd"), 100.0)));
++                let mit = if dmg == Some("arts") { crate::jsmath::max(atk * (1.0 - res.clamp(0.0, 100.0) / 100.0), 0.05 * atk) }
++                    else { crate::jsmath::max(atk - def.max(0.0), 0.05 * atk) };
++                let crowd = match rec["subProfessionId"].as_str() {
++                    Some("phalanx" | "blastcaster") => 2.0, Some("splashcaster" | "aoesniper" | "bombarder") => 1.3,
++                    Some("chain") => 1.4, _ => 1.0,
++                };
++                let dir = p.dir.unwrap_or(Dir::Right);
++                let vs = if heal || st.is_null() { 0.0 } else { mit / interval * crowd * if attack == Some("none") { 0.4 } else { 1.0 } } * airflow_mul(&model, *k, dir);
++                let block = if rec["position"].as_str() == Some("MELEE") && num("blockCnt").unwrap_or(1.0) > 0.0 && attack != Some("none") { num("blockCnt").unwrap_or(1.0).max(1.0) } else { 0.0 };
++                let cover = summon_range(d, p.id, None).iter().map(|&(dr, dc)| { let (r, c) = rotate_offset(dr, dc, dir); (k.0 + r, k.1 + c) }).collect();
++                units.push((Unit { id: p.id, key: *k, dir, dps: vs, air: jsv::truthy(rec.get("canHitFly")) && !heal && attack != Some("none"),
++                    ground: !heal, block, heal, cover }, vs));
++                continue;
++            }
+             if p.kind != Kind::Chess { continue; }
+             let u = unit_of(d, p.id, *k, p.dir.unwrap_or(Dir::Right), &model);
+             let vs = dps_vs(d, p.id, def, res) * airflow_mul(&model, *k, p.dir.unwrap_or(Dir::Right));
+@@ -482,36 +536,6 @@
+             exp += t * dps;
+         }
+         1.0 - crate::jsmath::exp(-exp / (2.0 * hp))
+-    }
+-}
+-
+-impl<'d> Game<'d> {
+-    /// ECON_STAKE (2026-12-18): the training dummy's tile — the free ground tile (board key) that the most operator damage
+-    /// covers (the field model's cover sets, each operator's dps against the dummy's DEF / RES), the leader route's first such tile along the
+-    /// route on ties, with that damage (the model's dps sum); None without a ground route
+-    pub fn stake_tile(&mut self, def: f64, res: f64) -> Option<(Key, f64)> {
+-        let d = self.d;
+-        let model = self.field_model();
+-        let ground: Vec<&Route> = model.routes.iter().filter(|r| !r.fly && !r.tiles.is_empty()).collect();
+-        let route = ground.iter().find(|r| r.dwell == BOSS_DWELL).copied().or_else(|| ground.iter().copied().max_by(|a, b| a.n.partial_cmp(&b.n).unwrap_or(std::cmp::Ordering::Equal)))?;
+-        let mut units: Vec<(Unit, f64)> = vec![];
+-        for (k, p) in &self.board.v {
+-            if p.kind != Kind::Chess { continue; }
+-            let u = unit_of(d, p.id, *k, p.dir.unwrap_or(Dir::Right), &model);
+-            let vs = dps_vs(d, p.id, def, res) * airflow_mul(&model, *k, p.dir.unwrap_or(Dir::Right));
+-            units.push((u, vs));
+-        }
+-        let score = |k: Key| -> f64 { units.iter().filter(|(u, _)| u.ground && u.cover.contains(&k)).map(|(_, v)| *v).sum() };
+-        // the candidates: every ground route's tiles and every tile an operator covers, without the tiles a piece stands on and
+-        // the ranged (high-ground) deploy tiles; the best one, ties to the leader route's first such tile
+-        let ranged: Vec<Key> = self.deploy_map_now().iter().filter(|x| !x.1).map(|x| x.0).collect();
+-        let free = |k: &Key| in_rect(k.0, k.1) && !self.board.v.iter().any(|x| x.0 == *k) && !ranged.contains(k);
+-        let mut cands: Vec<Key> = route.tiles.clone();
+-        for r in &ground { cands.extend(r.tiles.iter().copied()); }
+-        let mut cov: Vec<Key> = units.iter().flat_map(|(u, _)| u.cover.iter().copied()).collect(); cov.sort(); cov.dedup(); cands.extend(cov);
+-        let mut best = (route.tiles[0], -1.0f64);
+-        for k in cands { if !free(&k) { continue; } let s = score(k); if s > best.1 + 1e-9 { best = (k, s); } }
+-        Some(best)
+     }
+ }
+ 

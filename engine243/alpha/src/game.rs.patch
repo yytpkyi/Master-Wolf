@@ -1,0 +1,21 @@
+--- a/src/game.rs
++++ b/src/game.rs
+@@ -21,9 +21,6 @@
+     m.iter().find(|x| x.0 == id).map(|x| x.1.max(0.0)).unwrap_or(1.0)
+ }
+ pub fn item_row_only() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_ITEM_ROW").ok().as_deref() == Some("1")) }
+-/// SH_OVERFLOW_STAY=1: an item in the overflow queue (past the 5-slot equipment row) stays there when the row frees a
+-/// slot (player::fill_split_hand); the real game does not pull it in (winpc live 12-15). Default off: t5i1398 and older
+-/// trained with the remake's refill (pieces.js _fillSplitHand)
+ pub fn overflow_stay() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_OVERFLOW_STAY").ok().as_deref() == Some("1")) }
+ pub const FIELD_R0: i32 = 9;
+ pub const FIELD_R1: i32 = 12;
+@@ -239,7 +236,7 @@
+     pub deploy_field: Option<&'static str>,
+     pub legality_stale: bool,
+     pub temp_layers: Option<Vec<(BId, f64)>>,
+-    pub defer_item_merge: i64,
++    pub defer_item_merge: i64, pub mu_grants: Vec<u32>,
+     // ---- env (rules.mjs / env_full state attached to the player)
+     pub econ_acc: Vec<(BId, f64)>,      // ps._econAcc
+     pub econ_snap: Option<crate::econ::rules::Snap>,

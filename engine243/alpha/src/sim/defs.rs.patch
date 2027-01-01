@@ -1,0 +1,25 @@
+--- a/src/sim/defs.rs
++++ b/src/sim/defs.rs
+@@ -39,7 +39,21 @@
+     static DOCS: OnceLock<Mutex<std::collections::HashMap<String, Json>>> = OnceLock::new();
+     let mut docs = DOCS.get_or_init(Default::default).lock().unwrap();
+     docs.entry(path.to_string()).or_insert_with(|| {
+-        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {}", path, e))).unwrap();
++        
++        let mut v: Value = if std::env::var_os("WOLF_TRAIN_LAZY").is_some() && crate::pressure::active() {
++            #[derive(serde::Deserialize)]
++            struct Support {
++                loadouts: Value, cultivation: Value, enemies: Value, game: Value,
++                #[serde(default)] potential: Value, #[serde(default)] cultivate: Value,
++            }
++            let bytes = std::fs::read(path).expect("read legacy support tables");
++            let t:Support = serde_json::from_slice(&bytes).expect("parse legacy support tables");
++            serde_json::json!({"wolfSupportOnly":true, "chess":{}, "tokens":{}, "stages":{},
++                "loadouts":t.loadouts, "cultivation":t.cultivation, "potential":t.potential,
++                "cultivate":t.cultivate, "game":t.game, "enemies":t.enemies})
++        } else {
++            serde_json::from_str(&std::fs::read_to_string(path).expect("read simdata")).unwrap()
++        };
+         // SH_BOSSRULES=<file> (联合模拟): the mode's boss rules (tools/gen_simdata.mjs --mode <modeId>: game.bossRules — the pool
+         // per player count, the co-op hidden-core gate, the mode's boss-round enemyScale) over the simdata's own; the defs are
+         // the same in every mode, so one simdata serves both

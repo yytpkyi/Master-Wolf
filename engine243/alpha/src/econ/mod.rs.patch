@@ -1,0 +1,9 @@
+--- a/src/econ/mod.rs
++++ b/src/econ/mod.rs
+@@ -8,6 +8,5 @@
+ pub mod score;
+ pub mod policy;
+ pub mod tokens;
+-pub mod team;
+ pub mod attn;
+ pub mod remote;

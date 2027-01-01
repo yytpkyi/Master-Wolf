@@ -1,0 +1,29 @@
+--- a/src/econ/encode.rs
++++ b/src/econ/encode.rs
+@@ -28,7 +28,7 @@
+         let nb = ec.base_list.len();
+         for x in out.iter_mut() { *x = 0.0; }
+         // view
+-        let pieces = self.all_chess();
++        let pieces = self.visible_chess();
+         let n = d.chess.len();
+         let mut normal: Vec<i64> = vec![0; n]; let mut normal_order: Vec<CId> = vec![];
+         let mut elite: Vec<bool> = vec![false; n]; let mut elite_order: Vec<CId> = vec![];
+@@ -47,7 +47,7 @@
+         g(out, &mut o, r as f64 / 14.0);
+         for i in 1..=15 { g(out, &mut o, if r == i { 1.0 } else { 0.0 }); }
+         let up = crate::jsmath::max(0.0, self.shop.upgrade_price);
+-        g(out, &mut o, self.funds / 20.0); g(out, &mut o, self.lp / 40.0); g(out, &mut o, self.shop.level as f64 / 6.0); g(out, &mut o, up / 15.0);
++        g(out, &mut o, self.funds / 20.0); g(out, &mut o, crate::pressure::policy_life(self) / 40.0); g(out, &mut o, self.shop.level as f64 / 6.0); g(out, &mut o, up / 15.0);
+         g(out, &mut o, self.shop.free_refreshes as f64 / 3.0); g(out, &mut o, st.refreshes as f64 / 16.0); g(out, &mut o, st.buys as f64 / 10.0); g(out, &mut o, st.sells as f64 / 3.0);
+         g(out, &mut o, hand_free / 10.0); g(out, &mut o, self.deploy_cap() as f64 / 10.0); g(out, &mut o, healers as f64 / 3.0); g(out, &mut o, pieces.len() as f64 / 18.0);
+         g(out, &mut o, if self.funds >= up { 1.0 } else { 0.0 }); g(out, &mut o, RULE_LEVEL[(r.min(15)) as usize] / 6.0);
+@@ -126,7 +126,7 @@
+             out[o + h] += 0.5;
+         }
+         o += 64;
+-        for p in self.item_cards() { let i = tabs.vocab.item_idx[p.id as usize] as usize; if i > 0 { out[o + i - 1] += 1.0; } }
++        for p in self.visible_items() { let i = tabs.vocab.item_idx[p.id as usize] as usize; if i > 0 { out[o + i - 1] += 1.0; } }
+         o += tabs.vocab.items.len();
+         let f = |x: f64| x as f32;
+         out[o] = f(self.deploy_count() as f64 / crate::jsmath::max(1.0, self.deploy_cap() as f64)); out[o + 1] = f(self.deploy_cap() as f64 / 10.0);

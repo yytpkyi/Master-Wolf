@@ -1,0 +1,139 @@
+--- a/src/econ/tokens.rs
++++ b/src/econ/tokens.rs
+@@ -75,14 +75,6 @@
+ /// SH_MAP_FEAT == "1" (2026-12-15): the stage and the field's special-tile counts (global int columns 6–11) and the special tile
+ /// under each board unit (unit float columns 23–31); unset, the tokens are byte-identical to before
+ pub fn map_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_MAP_FEAT").ok().as_deref() == Some("1")) }
+-/// SH_POOL_FEAT == "1" (2026-12-16, the public count a strong player tracks): Toks.p, one more float per token — for every unit
+-/// token and every shop slot holding an operator, the copies of its base chess still in the shared pool as the acting seat can
+-/// infer them: (cap − the copies its teammates held at the last team snapshot (crate::econ::team, co-op only) − its own copies now)
+-/// ÷ cap, clamped to [0, 1]; 0 for the other tokens and for a chess not in the pool. Not a TF column (every unit column is taken):
+-/// sh_env writes it as tp.f16 (one value per token) and the net reads it through its own tensor pool_emb.weight (NTYPE × d, model.py
+-/// pool=True, zero at the start), so a net without pool_emb — or with it at zero — plays exactly as before. Unset: Toks.p is empty
+-/// and every output is byte-identical.
+-pub fn pool_feat() -> bool { static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *M.get_or_init(|| std::env::var("SH_POOL_FEAT").ok().as_deref() == Some("1")) }
+ 
+ /// the stage column's value: STAGES index + 1, 0 for none / another stage (an unlisted act3autochess_m* stage is reported once)
+ pub fn stage_code(stage: Option<&str>) -> i16 {
+@@ -191,11 +183,7 @@
+ 
+ /// one decision's tokens (n = i.len() / TI) and per candidate two pointers (token index, −1 none)
+ #[derive(Clone, Debug, Default)]
+-pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]>,
+-    /// 联合模拟: the acting seat's teammates as of the last snapshot (crate::econ::team); None in solo games
+-    pub tm: Option<std::sync::Arc<super::team::Team>>,
+-    /// SH_POOL_FEAT=1: per token the pool-copies input (pool_feat); empty without the switch
+-    pub p: Vec<f32> }
++pub struct Toks { pub i: Vec<i16>, pub f: Vec<f32>, pub ptr: Vec<[i16; 2]> }
+ impl Toks {
+     pub fn n(&self) -> usize { self.i.len() / TI }
+     fn push(&mut self) -> (usize, usize) { let t = self.n(); self.i.extend_from_slice(&[0; TI]); self.f.extend_from_slice(&[0.0; TF]); (t * TI, t * TF) }
+@@ -212,8 +200,8 @@
+         let d = self.d;
+         let n = d.chess.len();
+         let mut tk = Toks::default();
+-        // owned copies per base (gfexec view: board + hand + overflow chess)
+-        let pieces = self.all_chess();
++        // owned copies per base (gfexec view: board + hand)
++        let pieces = self.visible_chess();
+         let mut normal = vec![0i64; n]; let mut elite = vec![false; n]; let mut healers = 0i64;
+         for &u in &pieces {
+             let id = self.piece(u).unwrap().id; let b = d.base_chess(id) as usize;
+@@ -228,7 +216,7 @@
+         // the bases it would complete a merge for (≥ 2 normal copies, the next one merging)
+         let mimic = |id: u16| d.it(id).raw.get("buffs").and_then(|b| b.as_array()).map(|a| a.iter().any(|b| b.get("key").and_then(|k| k.as_str()) == Some("use_equip_reward_same_tier"))).unwrap_or(false);
+         let mimic_uids: Vec<u32> = if super::cands::merge_feat() {
+-            self.hand.iter().flatten().chain(self.temp.iter().enumerate().filter(|(i, _)| *i < TEMP_SIZE || !crate::game::item_row_only()).filter_map(|(_, p)| p.as_ref()))
++            self.hand.iter().flatten().chain(self.temp.iter().enumerate().filter(|(i, _)| *i < TEMP_SIZE).filter_map(|(_, p)| p.as_ref()))
+                 .filter(|p| p.kind == Kind::Item && mimic(p.id)).map(|p| p.uid).collect()
+         } else { vec![] };
+         let merge_by_mimic = |b: usize| !mimic_uids.is_empty() && normal[b] >= 2 && normal[b] + 1 >= d.merge_count(b as CId);
+@@ -254,13 +242,13 @@
+             let up = crate::jsmath::max(0.0, self.shop.upgrade_price);
+             let (t, dm, sv, pn) = score.unwrap_or((0.0, 0.0, 0.0, 0.0));
+             let mut items_on = 0usize; for (_, p) in &self.board.v { if p.kind == Kind::Chess { items_on += p.items.len(); } }
+-            let temp_chess = self.temp.iter().skip(TEMP_SIZE).flatten().filter(|p| p.kind == Kind::Chess).count();
+-            let g = [r as f64 / 14.0, self.funds / 20.0, self.lp / 40.0, self.shop.level as f64 / 6.0, up / 15.0, self.shop.free_refreshes as f64 / 3.0,
++            
++            let g = [r as f64 / 14.0, self.funds / 20.0, crate::pressure::policy_life(self) / 40.0, self.shop.level as f64 / 6.0, up / 15.0, self.shop.free_refreshes as f64 / 3.0,
+                 st.refreshes as f64 / 16.0, st.buys as f64 / 10.0, st.sells as f64 / 3.0, hand_free / 10.0, self.deploy_cap() as f64 / 10.0, healers as f64 / 3.0,
+                 pieces.len() as f64 / 18.0, if self.funds >= up { 1.0 } else { 0.0 }, RULE_LEVEL[(r.clamp(0, 15)) as usize] / 6.0, st.steps as f64 / 40.0,
+                 self.deploy_count() as f64 / crate::jsmath::max(1.0, self.deploy_cap() as f64), self.offers.len() as f64 / 2.0,
+                 z(t) / 50.0, z(dm) / 50.0, z(sv) / 10.0, z(pn) / 5.0, self.bounties.len() as f64 / 3.0, items_on as f64 / 10.0,
+-                if self.shop.frozen { 1.0 } else { 0.0 }, self.item_cards().len() as f64 / 6.0, temp_chess as f64 / 5.0,
++                if self.shop.frozen { 1.0 } else { 0.0 }, self.visible_items().count() as f64 / 6.0, 0.0 /* reserved: hidden inventory */,
+                 if self.shop.level < d.max_shop_level() { 1.0 } else { 0.0 }, self.econ_links.len() as f64 / 3.0, 1.0];
+             for (k, x) in g.iter().enumerate() { tk.f[of + k] = *x as f32; }
+             // ECON_OFFER_FEAT: a reward offer waiting for room (econ decisions with the first offer blocked): best open slot's
+@@ -271,7 +259,7 @@
+                 for sl in o.slots.iter().filter(|s| !s.sold) {
+                     let t = if sl.kind == Kind::Chess { d.chess_tier(sl.id) as f64 } else { d.it(sl.id).tier.unwrap_or(1) as f64 };
+                     if t > best { best = t; }
+-                    if sl.kind == Kind::Chess && self.completes_chess_merge(sl.id) { merge = true; }
++                    if sl.kind == Kind::Chess && self.visible_merge(sl.id, &normal) { merge = true; }
+                 }
+                 tk.f[of + 30] = (best / 6.0) as f32; tk.f[of + 31] = if merge { 1.0 } else { 0.0 };
+             }
+@@ -281,7 +269,7 @@
+         let mut units: Vec<(Piece, i16, Option<Key>)> = vec![];
+         for k in self.board.order() { let p = self.board.get(k).unwrap(); if p.kind == Kind::Chess { units.push((p.clone(), 1, Some(k))); } }
+         for p in self.hand.iter().flatten() { if p.kind == Kind::Chess { units.push((p.clone(), 2, None)); } }
+-        for p in self.temp.iter().skip(TEMP_SIZE).flatten() { if p.kind == Kind::Chess { units.push((p.clone(), 3, None)); } }
++        
+         let link_src: Vec<u32> = self.econ_links.iter().map(|x| x.0).collect();
+         let link_tgt: Vec<u32> = self.econ_links.iter().map(|x| x.1).collect();
+         // SH_MAP_FEAT: the special tiles of this stage on the field of the coming fight
+@@ -333,7 +321,7 @@
+                 for (j, bd) in rec.bonds.iter().take(4).enumerate() { tk.i[oi + 7 + j] = bond_code(&d.bond(*bd).id); }
+                 let t = d.chess_tier(s.id) as f64;
+                 fv[0] = 1.0; fv[6] = t / 6.0; fv[7] = normal[b] as f64 / 2.0; fv[8] = if elite[b] { 1.0 } else { 0.0 };
+-                fv[9] = if rec.profession == "MEDIC" { 1.0 } else { 0.0 }; fv[10] = if self.completes_chess_merge(s.id) { 1.0 } else { 0.0 };
++                fv[9] = if rec.profession == "MEDIC" { 1.0 } else { 0.0 }; fv[10] = if self.visible_merge(s.id, &normal) { 1.0 } else { 0.0 };
+                 fv[11] = lg(tabs.t0(&self.tab_key(s.id), &ctx.pair)); fv[12] = if self.banned_chess.contains(&(b as CId)) { 1.0 } else { 0.0 };
+                 // gfexec slotScore / 40 (RULE_W, no plan)
+                 let owned = elite[b] || normal[b] > 0;
+@@ -371,7 +359,7 @@
+         }
+         // ---- item cards (hand, then the equipment row)
+         let mut item_tok: Vec<(u32, i16)> = vec![];
+-        let cards: Vec<(Piece, i16)> = self.hand.iter().flatten().filter(|p| p.kind == Kind::Item).map(|p| (p.clone(), 2)).chain(self.temp.iter().flatten().filter(|p| p.kind == Kind::Item).map(|p| (p.clone(), 3))).collect();
++        let cards: Vec<(Piece, i16)> = self.hand.iter().flatten().filter(|p| p.kind == Kind::Item).map(|p| (p.clone(), 2)).chain(self.temp.iter().take(TEMP_SIZE).flatten().filter(|p| p.kind == Kind::Item).map(|p| (p.clone(), 3))).collect();
+         for (p, wh) in &cards {
+             let rec = d.it(p.id);
+             let (oi, of) = tk.push();
+@@ -390,32 +378,14 @@
+             tk.ptr.push(match c.act {
+                 Act::Buy(i) => [shop_tok.get(i).copied().unwrap_or(-1), -1],
+                 Act::Sell(u) => { let t = ut(u); if t >= 0 { [t, -1] } else { [it(u), -1] } }
++                Act::Field(u) if c.t == crate::econ::cands::T_LINK =>
++                    [self.piece(u).and_then(|p| p.owner_uid).map(ut).unwrap_or(-1), -1],
+                 Act::Field(u) | Act::Bench(u) => [ut(u), -1],
+                 Act::Link(s, t) => [ut(s), ut(t)],
+-                Act::Equip(i, t) => [ut(t), it(i)],
++                Act::Equip(i, t, _) => [ut(t), it(i)],
+                 _ => [-1, -1],
+             });
+         }
+-        tk.tm = super::team::current();
+-        // ---- SH_POOL_FEAT: the pool copies left per unit / shop operator as the seat can infer them (pool_feat)
+-        if pool_feat() {
+-            let mut own = vec![0i64; n];
+-            for &u in &pieces { if let Some(p) = self.piece(u) { own[d.base_chess(p.id) as usize] += p.pool_copies; } }
+-            let others: &[i64] = tk.tm.as_ref().map(|t| t.held.as_slice()).unwrap_or(&[]);
+-            let rem = |id: CId| -> f32 {
+-                let b = d.base_chess(id);
+-                let cap = self.pool.cap(b);
+-                if cap <= 0 { return 0.0; }
+-                let o = others.get(b as usize).copied().unwrap_or(0);
+-                ((cap - o - own[b as usize]) as f64 / cap as f64).clamp(0.0, 1.0) as f32
+-            };
+-            let mut p = vec![0f32; tk.n()];
+-            for (pc, _, _) in &units { if let Some(&(_, t)) = uid_tok.iter().find(|x| x.0 == pc.uid) { p[t as usize] = rem(pc.id); } }
+-            for k in 0..self.shop.slots.len().min(8) {
+-                if let Some(s) = self.shop.slots[k].as_ref() { if s.kind == Kind::Chess && !s.sold && shop_tok[k] >= 0 { p[shop_tok[k] as usize] = rem(s.id); } }
+-            }
+-            tk.p = p;
+-        }
+         tk
+     }
+ }

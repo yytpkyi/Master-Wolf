@@ -1,0 +1,18 @@
+--- a/crates/engine/src/wave_runtime.rs
++++ b/crates/engine/src/wave_runtime.rs
+@@ -1345,6 +1345,15 @@
+         position: Option<(f64, f64)>,
+     ) -> Option<usize> {
+         let source = self.content.get::<BossSpawns>()?;
++        let mut input=input;
++        if let Some(key)=input["enemyKey"].as_str() {
++            let own=&source.scale["byKey"][key];
++            if own.is_object() && input["mods"].is_object() {
++                let ratio=num(&input["mods"],"hpMul",1.)/num(&source.scale,"hpMul",1.).max(1e-12);
++                input["mods"]["hpMul"]=json!(num(own,"hpMul",1.)*ratio);
++                input["mods"]["atkMul"]=json!(num(own,"atkMul",1.));
++            }
++        }
+         let route = &input["route"];
+         let position = position
+             .or_else(|| Some((route["start"][1].as_f64()?, route["start"][0].as_f64()?)))?;

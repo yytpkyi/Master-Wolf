@@ -1,0 +1,10 @@
+--- a/src/sim/mod.rs
++++ b/src/sim/mod.rs
+@@ -203,6 +203,7 @@
+     }
+     /// new Battle({ ...spec, seed, fieldId, sharedBoss: pool })
+     pub fn with_pool(data: Rc<SimData>, spec: &Value, seed: u32, field_id: &str, shared_boss: Option<boss::BossPool>) -> Battle {
++        assert!(data.raw.get("wolfSupportOnly").is_none(), "training requires simcore, legacy battle requested");
+         let opts = spec.clone();
+         let seed = if seed == 0 { 1 } else { seed };
+         let kind = opts.get("kind").and_then(|x| x.as_str()).unwrap_or("normal").to_string();

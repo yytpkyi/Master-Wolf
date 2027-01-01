@@ -1,0 +1,103 @@
+--- a/src/player.rs
++++ b/src/player.rs
+@@ -50,6 +50,9 @@
+         if kind == Kind::Item { free_slot(&self.temp[..TEMP_SIZE.min(self.temp.len())]) } else { free_slot(&self.hand) }
+     }
+     /// itemCards(): unequipped item cards, hand then temp
++    pub(crate) fn visible_items(&self) -> impl Iterator<Item=&Piece> {
++        self.hand.iter().chain(self.temp.iter().take(TEMP_SIZE)).flatten().filter(|p| p.kind == Kind::Item)
++    }
+     pub fn item_cards(&self) -> Vec<&Piece> { self.hand.iter().chain(self.temp.iter()).filter_map(|p| p.as_ref()).filter(|p| p.kind == Kind::Item).collect() }
+     /// _stowSplit
+     pub fn stow(&mut self, p: Piece, allow_temp: bool, prefer_idx: Option<usize>) -> Option<&'static str> {
+@@ -73,8 +76,6 @@
+         while j < self.temp.len() {
+             if let Some(p) = &self.temp[j] {
+                 let kind = p.kind;
+-                // SH_OVERFLOW_STAY=1 (winpc live 12-15 m08 R13 and 22:52 R13): the real game leaves an overflow item outside
+-                // when the equipment row frees a slot; it is gone at the end of the prep. Operators still refill.
+                 if kind == Kind::Item && crate::game::overflow_stay() { j += 1; continue; }
+                 if let Some(i) = self.hand_slot(kind) {
+                     let p = self.temp[j].take().unwrap();
+@@ -149,11 +150,23 @@
+     pub fn piece(&self, uid: u32) -> Option<&Piece> { self.find(uid).map(|l| self.at(l)) }
+     pub fn piece_mut(&mut self, uid: u32) -> Option<&mut Piece> { let l = self.find(uid)?; Some(self.at_mut(l)) }
+     /// allChess(): board (reading order) then hand then temp — uids
++
+     pub fn all_chess(&self) -> Vec<u32> {
++        self.chess_uids(true)
++    }
++    pub(crate) fn visible_chess(&self) -> Vec<u32> {
++        self.chess_uids(false)
++    }
++    pub(crate) fn visible_merge(&self, id: CId, normal: &[i64]) -> bool {
++        let need = self.d.merge_count(id);
++        !self.d.ch(id).is_golden && need > 1 && self.d.golden_chess(id).is_some()
++            && normal[self.d.base_chess(id) as usize] + 1 >= need
++    }
++    fn chess_uids(&self, include_hidden: bool) -> Vec<u32> {
+         let mut out = vec![];
+         for k in self.board.order() { let p = self.board.get(k).unwrap(); if p.kind == Kind::Chess { out.push(p.uid); } }
+         for p in self.hand.iter().flatten() { if p.kind == Kind::Chess { out.push(p.uid); } }
+-        for p in self.temp.iter().flatten() { if p.kind == Kind::Chess { out.push(p.uid); } }
++        if include_hidden { for p in self.temp.iter().flatten() { if p.kind == Kind::Chess { out.push(p.uid); } } }
+         out
+     }
+     /// _chessLocations(): temp, hand (left→right), board (reading order)
+@@ -222,24 +235,6 @@
+             let p = self.board.delete(k).unwrap();
+             if let Err(p) = self.return_token(p, None, true) { self.board.set(k, p); }
+         }
+-    }
+-    /// 2026-12-18 (a layout that fields the summons itself, teach::realize_plan): every summon on the board whose summoner
+-    /// stands there too goes back to its stack in the 整备区 — a full one: the overflow queue, as _liftOutOfRange — so the
+-    /// operators can be laid out on free tiles first. A summon without a summoner on the board stays. → how many were lifted
+-    pub fn lift_summons(&mut self) -> usize {
+-        let owners: Vec<u32> = self.board.v.iter().filter(|x| x.1.kind == Kind::Chess).map(|x| x.1.uid).collect();
+-        let keys: Vec<Key> = self.board.v.iter().filter(|x| x.1.kind == Kind::Token && x.1.owner_uid.map(|o| owners.contains(&o)).unwrap_or(false)).map(|x| x.0).collect();
+-        let mut n = 0;
+-        for k in keys {
+-            let p = self.board.delete(k).unwrap();
+-            match self.return_token(p, None, true) { Ok(()) => n += 1, Err(p) => self.board.set(k, p) }
+-        }
+-        if n > 0 { self.recompute(); }
+-        n
+-    }
+-    /// the 整备区 / overflow stack of `owner`'s summon `tid` (hand first, as _returnToken looks for it)
+-    pub fn summon_stack(&self, owner: u32, tid: u16) -> Option<u32> {
+-        self.hand.iter().chain(self.temp.iter()).flatten().find(|p| p.kind == Kind::Token && p.owner_uid == Some(owner) && p.id == tid).map(|p| p.uid)
+     }
+     fn token_count_of(&self, owner: u32, tid: u16) -> i64 {
+         let mine = |p: &Piece| p.kind == Kind::Token && p.owner_uid == Some(owner) && p.id == tid;
+@@ -678,6 +673,7 @@
+     /// economy.js priceOf (the JS frame it is, for games.json diy.draws: crate::diy::Game::jsf)
+     pub fn price_of(&mut self, slot: &Slot) -> f64 { self.jsf_in(1, true); let r = self.price_of_js(slot); self.jsf_out(1, true); r }
+     fn price_of_js(&mut self, slot: &Slot) -> f64 {
++        if self.counters.get("wolf_live_observed_price").and_then(|v|v.as_bool()) == Some(true) { return slot.base_price; }
+         let mut ev = Ev { slot: Some(slot.clone()), kind: Some(slot.kind.as_str()), price: slot.base_price, ..Default::default() };
+         self.dispatch(Hook::Price, &mut ev);
+         let p = ev.price;
+@@ -967,6 +963,7 @@
+         let loc = match self.find(uid) { Some(l) if !matches!(l, Loc::Equipped { .. }) => l, _ => return Err(ERR_BAD_TARGET) };
+         let kind = self.at(loc).kind;
+         if kind == Kind::Item { return Err(ERR_BAD_TARGET); }
++        if kind == Kind::Token && matches!(loc, Loc::Temp(_)) { return Err(ERR_BAD_TARGET); }
+         if kind == Kind::Token { self.move_token_to_board(loc, r, c, dir) } else { self.move_chess_to_board(loc, r, c, dir) }
+     }
+     pub fn move_to_hand(&mut self, uid: u32, idx: usize) -> R {
+@@ -1026,6 +1023,15 @@
+         self.stow(p, true, prefer).is_some()
+     }
+     /// _returnToken → Err(piece) when refused
++    pub(crate) fn recall_layout_tokens(&mut self) -> bool {
++        let keys: Vec<Key> = self.board.v.iter().filter(|(_,p)| p.kind == Kind::Token).map(|(k,_)| *k).collect();
++        for k in keys {
++            let p = self.board.delete(k).unwrap();
++            if let Err(p) = self.return_token(p, None, true) { self.board.set(k,p); return false; }
++        }
++        self.recompute();
++        true
++    }
+     fn return_token(&mut self, mut tok: Piece, prefer: Option<Loc>, allow_temp: bool) -> Result<(), Piece> {
+         if let Some(stack) = self.hand.iter_mut().chain(self.temp.iter_mut()).flatten().find(|p| p.kind == Kind::Token && p.owner_uid == tok.owner_uid && p.id == tok.id) {
+             stack.count = Some(stack.count.unwrap_or(1).max(1) + tok.count.unwrap_or(1).max(1));

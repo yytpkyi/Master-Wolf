@@ -1,0 +1,29 @@
+--- a/crates/engine/src/engine.rs
++++ b/crates/engine/src/engine.rs
+@@ -1735,6 +1735,7 @@
+     // Impacts resolve after all projectiles have advanced, in original launch order.
+     arrivals: Vec<Shot>,
+     next_skill_shot: u64,
++    pub wolf_rescue: (usize,usize,f64), pub wolf_gains: Vec<(u64,String,f64)>,
+     killed_in_total: u32,
+     leaked_in_total: u32,
+     content: ContentState,
+@@ -2299,6 +2300,7 @@
+             shots: vec![],
+             arrivals: vec![],
+             next_skill_shot: 0,
++            wolf_rescue: (0,0,0.), wolf_gains: Vec::new(),
+             killed_in_total: 0,
+             leaked_in_total: 0,
+             content,
+@@ -2812,6 +2814,10 @@
+ 
+         a.counted = s.counted;
+         a.in_total = s.counted && position.is_none();
++        if self.unite && a.in_total && a.input.as_deref().and_then(|v|v["sourcePlayerId"].as_str()).is_some_and(|id| id.starts_with("pressure-")) {
++            self.wolf_rescue.1+=1;
++            self.wolf_rescue.2=self.time();
++        }
+         a.unite_runtime = self.unite && position.is_some();
+         a.children = s.children;
+         self.seq += 1;

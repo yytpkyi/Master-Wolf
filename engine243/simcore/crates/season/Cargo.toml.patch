@@ -1,0 +1,11 @@
+--- a/crates/season/Cargo.toml
++++ b/crates/season/Cargo.toml
+@@ -7,7 +7,7 @@
+ 
+ [dependencies]
+ simcore-model.workspace = true
+-serde_json.workspace = true
++serde_json = { workspace = true, features = ["raw_value"] }
+ serde = { version = "1", features = ["derive"] }
+ foldhash = { version = "0.2", default-features = false }
+ 
