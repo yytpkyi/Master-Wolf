@@ -1,0 +1,11 @@
+--- a/src/data.rs
++++ b/src/data.rs
+@@ -453,6 +453,8 @@
+             _ => match self.mode.get("combatTimeLimit").and_then(|m| m.get(r.to_string())).and_then(|x| x.as_f64()) { Some(v) if v.is_finite() && v > 0.0 => v, _ => 60.0 },
+         };
+         let k = jsv::num_or(self.config.get("combatTimeScale"), 2.0);
++        // Same round-7 override as r8 season::gamedata. Never change solo.
++        let real = if r == 7 && self.mode_id.starts_with("mode_multi") && real == 85.0 { 70.0 } else { real };
+         real * if k > 0.0 { k } else { 2.0 }
+     }
+ }

@@ -1,0 +1,12 @@
+--- a/crates/engine/src/engine/lifecycle.rs
++++ b/crates/engine/src/engine/lifecycle.rs
+@@ -722,6 +722,9 @@
+             self.on_enemy_death(j, killer);
+             if self.actors[j].in_total {
+                 self.killed_in_total += 1;
++                if self.unite && self.actors[j].input.as_deref().and_then(|v|v["sourcePlayerId"].as_str()).is_some_and(|id| id.starts_with("pressure-")) {
++                    self.wolf_rescue.0+=1;
++                }
+             }
+             if self.actors[j].counted {
+                 self.killed += 1;

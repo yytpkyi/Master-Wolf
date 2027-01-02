@@ -1,0 +1,11 @@
+--- a/crates/season/src/spec_check.rs
++++ b/crates/season/src/spec_check.rs
+@@ -50,7 +50,7 @@
+ }
+ // Health multipliers are positive. Attack speed is a signed adjustment.
+ fn enemy_scale(scale: &Value, path: &str) -> Check {
+-    keys(scale, SPAWN_MODS, path)?;
++    if path=="flags.enemyScale" {keys(scale, &[SPAWN_MODS, &["byKey"]].concat(), path)?} else {keys(scale, SPAWN_MODS, path)?};
+     for key in [
+         "hpMul",
+         "supplyHpMul",

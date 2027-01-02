@@ -1,0 +1,18 @@
+--- a/src/wolf_decision.rs
++++ b/src/wolf_decision.rs
+@@ -3,8 +3,8 @@
+ 
+ pub(crate) fn prep_choices(g: &mut Game, sh: &Shared, ctx: &Ctx, ex: &cands::EnumExtra,
+                            learned: bool, require_deployment: bool) -> (Vec<Cand>, bool) {
+-    // A unit moved to the bench may be returned to the field during this preparation.
+-    let extra = cands::EnumExtra { froze: ex.froze, fielded: ex.fielded, benched: &[], linked: ex.linked };
++    // Wolf6.1 keeps both per-preparation UID masks.
++    let extra = cands::EnumExtra { froze: ex.froze, fielded: ex.fielded, benched: if original(){&[]}else{ex.benched}, linked: ex.linked };
+     let mut cands = g.wolf_econ(&sh.tabs, &sh.gains, ctx, &extra, learned);
+     let mut can_field = false;
+     cands.retain(|cand| {
+@@ -164,3 +164,4 @@
+     state["wolfJoint"] = json!(true);
+     state
+ }
++

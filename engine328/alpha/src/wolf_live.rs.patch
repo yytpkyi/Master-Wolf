@@ -1,0 +1,26 @@
+--- a/src/wolf_live.rs
++++ b/src/wolf_live.rs
+@@ -465,6 +465,14 @@
+         };
+         let cands = match phase {
+             "offer" => g.enumerate_offer(&sh.tabs, &ctx),
++            "econ" if flag(&q["refill"]) => {
++                let fields = crate::pressure::refill_candidates(g, sh, &ctx);
++                if fields.is_empty() {
++                    let mut finish = crate::pressure::prep_choices(g, sh, &ctx, &ex, true, false).0;
++                    finish.retain(|c| matches!(c.act, Act::End));
++                    finish
++                } else { fields }
++            }
+             "econ" => crate::pressure::prep_choices(g, sh, &ctx, &ex, true, true).0,
+             "card" => {
+                 let cards = arr(&q["cards"]);
+@@ -580,7 +588,7 @@
+             return Err("workbench protocol mismatch".into());
+         }
+         if q["op"] == "status" {
+-            return Ok(json!({"policyAbi":crate::pressure::POLICY_ABI,"econ":"0.3.0","placement":"0.1.0","scorer":"0.1.0",
++            return Ok(json!({"refillPolicy":"2A-v1","policyAbi":crate::pressure::POLICY_ABI,"econ":"0.3.0","placement":"0.1.0","scorer":"0.1.0",
+                              "device":self.gen.isa_name(),"names":self.names.len(),"items":self.items.len()}));
+         }
+         if q["op"] == "catalog" {

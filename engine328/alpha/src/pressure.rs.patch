@@ -1,0 +1,698 @@
+--- a/src/pressure.rs
++++ b/src/pressure.rs
+@@ -51,6 +51,9 @@
+ 
+ #[derive(Default)]
+ struct Pressure {
++    original: bool, returns: usize,
++    refill: Refill,
++    practice: Practice,
+     curriculum_life: Option<i64>,
+     level_bias: Option<f32>,
+     courtyard_bias: f32,
+@@ -107,7 +110,7 @@
+     end_blocked: usize,
+     vacancies: usize,
+     bench: usize,
+-    can_field_at_end: bool,
++    can_field_at_end: bool, field_mask_counts: [usize; 2],
+     prep_end: &'static str,
+     layout_candidates: usize,
+     layout_fallback: bool,
+@@ -119,12 +122,14 @@
+     operation_start_layers: Option<Value>,
+ }
+ 
++#[derive(Debug)]
+ struct VirtualPiece {
+     id: CId,
+     copies: i64,
+ }
+ 
+ /// Only public-pool holdings and basic shop operations, without simulating combat or effects.
++#[derive(Debug)]
+ struct VirtualTeammate {
+     rng: Rng,
+     core_bond: Option<BId>,
+@@ -291,6 +296,9 @@
+     static STATE: RefCell<Option<Pressure>> = const { RefCell::new(None) };
+ }
+ 
++pub fn original() -> bool {
++    STATE.with(|cell|cell.borrow().as_ref().is_some_and(|p|p.original))
++}
+ pub fn active() -> bool { STATE.with(|s| s.borrow().is_some()) }
+ 
+ fn training_life() -> Option<i64> {
+@@ -362,7 +370,7 @@
+         let tile=crate::game::front_of(k.0,k.1,p.dir?);
+         g.board.get(tile).filter(|q|q.kind==Kind::Chess).map(|_|tile)
+     });
+-    fronts("华法琳").any(|t|fronts("阿米娅").chain(fronts("凛御银灰")).any(|x|x==t))
++    fronts("华法琳").any(|t|fronts("阿米娅").any(|x|x==t))
+ }
+ 
+ fn cname<'a>(g:&'a Game,p:&crate::game::Piece)->&'a str{
+@@ -383,232 +391,6 @@
+         });
+         if decision{s.mu_step+=1}
+     });
+-}
+-fn route(s:&Pressure)->bool{s.course.first().is_some_and(|x|x=="K")}
+-fn center(n:&str)->bool{matches!(n,"空弦"|"霍尔海雅"|"佩佩")}
+-fn mark_route(g:&Game,s:&mut Pressure){
+-    let on=|n:&str|g.board.v.iter().any(|(_,p)|cname(g,p)==n);
+-    let played=g.board.v.iter().any(|(_,p)|center(cname(g,p)));
+-    let held=played||g.hand.iter().flatten().any(|p|center(cname(g,p)));
+-    let required=s.attended<3 && Some(g.round)!=g.d.hidden_round();
+-    s.course_stat=json!([format!("谢拉格/{}",s.course[1]),held,played,required,s.attended]);
+-    if Some(g.round)!=g.d.hidden_round() && s.course_round!=g.round{
+-        s.course_round=g.round;
+-        if played{s.attended=s.attended.saturating_add(1)}
+-        for n in ["华法琳","凛御银灰","阿米娅","Mon3tr"]{
+-            if on(n){*s.visits.entry(n.to_owned()).or_default()+=1}
+-        }
+-    }
+-}
+-fn route_weight(g:&Game,s:&Pressure,a:&Act)->Option<u8>{
+-    let board=||g.board.v.iter().map(|(_,p)|p);
+-    let all=||board().chain(g.hand.iter().flatten());
+-    let core=Some(g.round)==g.d.hidden_round();
+-    let lap="荒芜拉普兰德";
+-    let weight=|n:&str|->Option<u8>{
+-        if n==lap{return Some(30)}
+-        if core{return None}
+-        if n==s.course[1]{return Some(30)}
+-        match n{
+-            "空弦"|"佩佩"|"霍尔海雅"|"华法琳"|"阿米娅"|"Mon3tr"|"耶拉"|"缪尔赛思"=>Some(20),
+-            "凛御银灰"=>Some(30),"承曦格雷伊"=>Some(10),
+-            "魔王" if all().any(|p|cname(g,p)=="凛御银灰")=>Some(20),_=>None
+-        }
+-    };
+-    match a{
+-        Act::Buy(_)|Act::Offer(_)=>{
+-            let (k,id)=selectable(g,a)?;
+-            if k==Kind::Chess{
+-                let n=g.d.ch(g.d.base_chess(id)).name.as_str();
+-                if all().any(|p|cname(g,p)==n && (n!="华法琳"||!g.d.ch(p.id).is_golden)){return None}
+-                return weight(n)
+-            }
+-            if k==Kind::Item && (gear(g,6,id)>0 || !core && gear(g,4,id)>0)
+-                && !g.visible_items().any(|x|x.id==id){return Some(10)}
+-        }
+-        Act::Field(u)=>{
+-            let n=cname(g,g.hand.iter().flatten().find(|p|p.uid==*u)?);
+-            if !matches!(n,"耶拉"|"缪尔赛思"|"承曦格雷伊") && !board().any(|p|cname(g,p)==n){return weight(n)}
+-        }
+-        Act::Equip(it,u,slot)=>{
+-            let p=all().find(|p|p.uid==*u)?;
+-            let n=cname(g,p);
+-            if core && n!=lap{return None}
+-            let item=g.visible_items().find(|x|x.uid==*it)?.id;
+-            let id=match n{
+-                "荒芜拉普兰德"|"空弦"|"佩佩"=>6,"霍尔海雅"=>4,
+-                "魔王" if g.visible_items().filter(|x|x.id==item).count()>1=>{
+-                    if g.d.it(item).give_bond.as_deref()==Some("preciShip"){return Some(10)}
+-                    4
+-                },_=>return None
+-            };
+-            let k=gear(g,id,item);
+-            if k==0 || p.items.iter().any(|x|gear(g,id,x.id)==k) ||
+-                slot.is_some_and(|j|gear(g,id,p.items[j].id)!=0){return None}
+-            let second=p.items.iter().any(|x|gear(g,id,x.id)!=0);
+-            return Some(if n=="魔王"{10}else if n==lap || n==s.course[1]{if second{60}else{30}}else if second{50}else{20})
+-        }
+-        _=>{}
+-    }
+-    None
+-}
+-// The hard K course uses only legal, visible candidates. Leave at least one
+-// action even when the hand is full or a mandatory deployment cannot fit.
+-fn kj_mask(g:&Game,core:bool,choices:&mut Vec<Cand>)->bool{
+-    const LAP:&str="荒芜拉普兰德";
+-    const SILVER:&str="凛御银灰";
+-    let mut roster:Vec<_>=g.board.v.iter().map(|(_,p)|(p,true))
+-        .chain(g.hand.iter().flatten().map(|p|(p,false)))
+-        .filter(|(p,_)|p.kind==Kind::Chess).collect();
+-    let bits=|p:&crate::game::Piece|p.items.iter().fold(0u8,|a,it|a|gear(g,6,it.id));
+-    let kj=g.d.bid("kjeragShip").expect("Kjerag bond");
+-    let member=|p:&crate::game::Piece|crate::bonds::piece_bonds(g.d,p).contains(&kj);
+-    let lap=roster.iter().copied().filter(|(p,_)|cname(g,p)==LAP)
+-        .max_by_key(|(p,on)|(bits(p)==3,*on,bits(p).count_ones(),g.d.ch(p.id).is_golden));
+-    let silver=roster.iter().copied().find(|(p,_)|cname(g,p)==SILVER);
+-    let have=lap.map_or(0,|(p,_)|bits(p));
+-    let target=lap.map(|(p,_)|p.uid);
+-    let visible=|uid|g.visible_items().find(|x|x.uid==uid).map_or(0,|x|gear(g,6,x.id));
+-    let missing=|k:u8|k!=0 && have&k==0;
+-    let keep_slot=|p:&crate::game::Piece,slot:Option<usize>|slot
+-        .and_then(|i|p.items.get(i)).is_some_and(|x|gear(g,6,x.id)!=0);
+-    let mut reserved=Vec::new();
+-    if lap.is_some() || core || g.round==g.d.boss_round(){
+-        for k in [1,2]{
+-            if !missing(k){continue}
+-            if let Some(item)=g.visible_items().find(|it|gear(g,6,it.id)==k){
+-                reserved.push(item.uid);
+-            }
+-        }
+-    }
+-    let mut protect=Vec::new();
+-    let mut deploy=Vec::new();
+-    if let Some((p,on))=lap{
+-        protect.push(p.uid);
+-        if core && !on {deploy.push(p.uid)}
+-        if core && have!=3{
+-            let equip=|c:&Cand|matches!(c.act,Act::Equip(i,u,slot)
+-                if u==p.uid && missing(visible(i)) && !keep_slot(p,slot));
+-            if choices.iter().any(equip){choices.retain(equip);return true}
+-        }
+-    }
+-    if let Some((p,on))=silver{
+-        protect.push(p.uid);
+-        if core && have==3 && !on && !g.bond_active(kj){deploy.push(p.uid)}
+-    }
+-    // Prefer existing board members, then Harmony, native Kjerag, then
+-    // transformed members. Duplicate base IDs never fill two positions.
+-    roster.retain(|(p,_)|!matches!(cname(g,p),LAP|SILVER) && (cname(g,p)=="魔王"||member(p)));
+-    roster.sort_by_key(|(p,on)|(!on,cname(g,p)!="魔王",!g.d.ch(p.id).bonds.contains(&kj)));
+-    let mut names=Vec::new();
+-    let need=if core && have==3 && (silver.is_none() || (g.bond_active(kj) && !silver.is_some_and(|(_,on)|on))) {2}else{1};
+-    for (p,on) in roster{
+-        let name=cname(g,p);
+-        if names.contains(&name){continue}
+-        if !core && name!="魔王" && (lap.is_none() || silver.is_none()){continue}
+-        names.push(name);
+-        protect.push(p.uid);
+-        if core && have==3 && !on && !g.bond_active(kj){deploy.push(p.uid)}
+-        if names.len()==need{break}
+-    }
+-    let allowed=|c:&Cand|match c.act{
+-        Act::Sell(u)=>!protect.contains(&u) && !reserved.contains(&u),
+-        Act::Destroy(u)=>!reserved.contains(&u),
+-        Act::Bench(u) if core=>!protect.contains(&u) || (have!=3 && Some(u)!=target),
+-        Act::Equip(i,u,slot)=>{
+-            if reserved.contains(&i) && Some(u)!=target{return false}
+-            if let Some((p,_))=lap{
+-                if p.uid==u && keep_slot(p,slot){return false}
+-            }
+-            if core && have==3 && protect.contains(&u) && slot.is_some(){
+-                if let Some(p)=g.piece(u){if member(p) && keep_slot(p,slot){return false}}
+-            }
+-            true
+-        }
+-        _=>true
+-    };
+-    if choices.iter().any(allowed){choices.retain(allowed)}
+-    if !core || lap.is_none(){return false}
+-    for uid in deploy{
+-        let direct=|c:&Cand|matches!(c.act,Act::Field(u) if u==uid);
+-        if choices.iter().any(direct){choices.retain(direct);return true}
+-        let open=|c:&Cand|{
+-            if !matches!(c.act,Act::Bench(_)) || !allowed(c){return false}
+-            let mut trial=g.clone();
+-            trial.apply_cand(&c.act) && trial.prep_field_tile(uid).is_some()
+-        };
+-        if choices.iter().any(open){choices.retain(open);return true}
+-    }
+-    if have==3 && !g.bond_active(kj) && names.len()<need{
+-        let fill=|c:&Cand|selectable(g,&c.act).is_some_and(|(kind,id)|{
+-            if kind!=Kind::Chess{return false}
+-            let card=g.d.ch(g.d.base_chess(id));
+-            let n=card.name.as_str();
+-            (n=="魔王" || card.bonds.contains(&kj)) && !names.contains(&n) && !(n==SILVER && silver.is_some())
+-        });
+-        if choices.iter().any(fill){choices.retain(fill);return true}
+-    }
+-    false
+-}
+-fn route_mask(g:&Game,s:&mut Pressure,choices:&mut Vec<Cand>){
+-    let core=Some(g.round)==g.d.hidden_round();
+-    let board=||g.board.v.iter().map(|(_,p)|p);
+-    let all=||board().chain(g.hand.iter().flatten());
+-    let held=|n:&str|all().any(|p|cname(g,p)==n);
+-    if s.course[2]=="hard"{
+-        if kj_mask(g,core,choices){return}
+-        if held("荒芜拉普兰德") {
+-            let needed=|k:u8|k>0 && !g.visible_items().any(|x|gear(g,6,x.id)==k)
+-                && !all().any(|p|cname(g,p)=="荒芜拉普兰德" && p.items.iter().any(|it|gear(g,6,it.id)==k));
+-            let get=|c:&Cand|selectable(g,&c.act).is_some_and(|(kind,id)|kind==Kind::Item && needed(gear(g,6,id)));
+-            if choices.iter().any(get){choices.retain(get);return}
+-        }
+-        for n in ["凛御银灰","耶拉","缪尔赛思","荒芜拉普兰德"]{
+-            if held(n)||s.visits.contains_key(&format!("buy/{n}")){continue}
+-            if core && n!="荒芜拉普兰德" && !held("荒芜拉普兰德"){continue}
+-            if n=="荒芜拉普兰德" && !held("凛御银灰") && !g.visible_items().any(|x|gear(g,6,x.id)==2){continue}
+-            let k=match n{"耶拉"=>2,"缪尔赛思"=>1,_=>0};
+-            if k!=0 && g.visible_items().chain(all().filter(|p|!core || cname(g,p)=="荒芜拉普兰德").flat_map(|p|p.items.iter())).any(|x|gear(g,6,x.id)==k){continue}
+-            let buy=|c:&Cand|selectable(g,&c.act).is_some_and(|(kind,id)|kind==Kind::Chess && g.d.ch(g.d.base_chess(id)).name==n);
+-            if choices.iter().any(buy){
+-                choices.retain(buy);
+-                s.visits.insert(format!("buy/{n}"),1);
+-                return
+-            }
+-        }
+-    }
+-    if core{return}
+-    // Only protect a shared center slot. A legal replacement may take its place.
+-    let need=s.attended<3;
+-    let reserve=||g.hand.iter().flatten();
+-    let helper=|n:&str|matches!(n,"华法琳"|"凛御银灰"|"阿米娅"|"Mon3tr") && s.visits.get(n).copied().unwrap_or(0)<3;
+-    let required=|p:&crate::game::Piece| {
+-        let n=cname(g,p);
+-        need && center(n) || helper(n)
+-    };
+-    let same=|p:&crate::game::Piece,q:&crate::game::Piece|{
+-        let n=cname(g,p);let m=cname(g,q); n==m || center(n)&&center(m)
+-    };
+-    let allowed=|c:&Cand|match c.act{
+-        Act::Sell(u)=>!all().any(|p|p.uid==u && required(p) && !all().any(|q|q.uid!=u&&same(p,q))),
+-        Act::Bench(u)=>!board().any(|p|p.uid==u && required(p) && !board().any(|q|p.uid!=q.uid&&same(p,q)) &&
+-            !(center(cname(g,p)) && reserve().any(|q|center(cname(g,q))) && s.swap_round!=g.round)),
+-        _=>true
+-    };
+-    for group in ["center","华法琳","凛御银灰","阿米娅","Mon3tr"]{
+-        let wanted=|p:&crate::game::Piece|if group=="center"{need&&center(cname(g,p))}else{helper(group)&&cname(g,p)==group};
+-        if board().any(wanted)||!reserve().any(wanted){continue}
+-        let direct=|c:&Cand|matches!(c.act,Act::Field(u) if reserve().any(|p|p.uid==u&&wanted(p)));
+-        if choices.iter().any(direct){choices.retain(direct);return}
+-        let open=|c:&Cand|{
+-            let Act::Bench(u)=c.act else{return false};
+-            if board().any(|p|p.uid==u&&required(p)){return false}
+-            let mut trial=g.clone();
+-            trial.apply_cand(&c.act)&&reserve().any(|p|wanted(p)&&trial.prep_field_tile(p.uid).is_some())
+-        };
+-        if choices.iter().any(open){choices.retain(open);return}
+-    }
+-    if choices.iter().any(allowed){choices.retain(allowed)}
+ }
+ fn combo(s:&Pressure)->bool{s.course.first().is_some_and(|v|v=="@")}
+ fn combo_boost(g:&Game,s:&Pressure,a:&Act)->Option<u8>{
+@@ -717,7 +499,7 @@
+     else {let need=!core && n<3;(need,need)}
+ }
+ fn course_mask(g:&Game,s:&mut Pressure,choices:&mut Vec<Cand>){
+-    if s.course.is_empty(){return} if route(s){route_mask(g,s,choices);return} if combo(s){combo_mask(g,s,choices);return}
++    if s.course.is_empty(){return} if combo(s){combo_mask(g,s,choices);return}
+     if s.course.len()>1 {
+         let diy=g.diy_stock_entries();
+         let chosen=s.course.iter().find(|name| {
+@@ -773,6 +555,7 @@
+         let s = state.as_mut().unwrap();
+         if blocked { s.end_blocked += 1; }
+         course_mask(g,s,&mut choices);
++        s.refill.forced_bench = !choices.is_empty() && choices.iter().all(|c|matches!(c.act, Act::Bench(_)));
+         s.shop_audit.observe(g, &choices);
+     });
+     choices
+@@ -792,10 +575,10 @@
+ }
+ fn support_id(g:&Game,id:CId)->Option<usize>{
+     match g.d.ch(g.d.base_chess(id)).name.as_str(){
+-        "维什戴尔"=>Some(0),"莫菲丝"=>Some(1),"荒芜拉普兰德"=>Some(2),_=>None
+-    }
+-}
+-fn goal(id:usize)-> &'static str { if matches!(id,2|6|7) {"kjeragShip"} else if id==4 {"skillfulShip"} else {"arcaneShip"} }
++        "维什戴尔"=>Some(0),"莫菲丝"=>Some(1),"赤刃明霄陈"=>Some(2),_=>None
++    }
++}
++fn goal(id:usize)-> &'static str { if id==2 {"preciShip"} else if id==4 {"skillfulShip"} else {"arcaneShip"} }
+ fn gear(g:&Game,id:usize,it:u16)->u8{
+     let r=g.d.it(it);
+     if crate::jsv::truthy(r.raw.get("canGiveBond")) {1}
+@@ -812,7 +595,7 @@
+         };
+         if j<8 { stages[j]=stages[j].max(if on {2}else{1}); }
+         for id in helper(g,p).into_iter().chain(match cname(g,p) {
+-            "空弦"=>vec![3,4,6],"霍尔海雅"=>vec![5],"佩佩"=>vec![7],_=>vec![]
++            "空弦"=>vec![3,4],"霍尔海雅"=>vec![5],_=>vec![]
+         }){
+             let id0=id;
+             let id=if id==5 {4}else{id};
+@@ -884,6 +667,9 @@
+         (s.train, s.parity)
+     });
+     if cands.is_empty() || (!train && cands.len() == 1) { return 0; }
++    if train {
++        if let Some(index)=restore_action(g,sh,phase,cands) {return index}
++    }
+     let score = last.map(|s| (s.total, s.dmg, s.surv, s.pen));
+     let tk = g.tokens(&sh.tabs, ctx, st, phase, score, cands);
+     let native = if !train || parity {
+@@ -913,16 +699,6 @@
+                 if let Some((id,kind))=STATE.with(|cell|{
+                     let st=cell.borrow();
+                     let s=st.as_ref().unwrap();
+-                    if route(s) && mult>1 {
+-                        if let Some(k)=route_weight(g,s,&c.act){
+-                            if let Some((Kind::Chess,card))=selectable(g,&c.act){
+-                                if g.d.ch(g.d.base_chess(card)).name=="缪尔赛思" {
+-                                    return Some((6,if matches!(c.act,Act::Offer(_)){6}else{2}))
+-                                }
+-                            }
+-                            return Some((5,k))
+-                        }
+-                    }
+                     if let Some((Kind::Chess,card))=selectable(g,&c.act){
+                         if g.d.ch(g.d.base_chess(card)).name=="缪尔赛思" {
+                             return Some((4,if matches!(c.act,Act::Offer(_)){6}else{2}))
+@@ -934,7 +710,7 @@
+                     }
+                     boost(g,&c.act)
+                 }) {
+-                    let factor = if id==6 {20}else if id==5 {kind}else{match (mult,kind) {
++                    let factor = if mult==1 && STATE.with(|cell|cell.borrow().as_ref().unwrap().practice.free) {1} else if id==6 {20}else if id==5 {kind}else{match (mult,kind) {
+                         (1,_)=>1,(10,2|6)=>3,(50,2|6)=>8,
+                         (10,1|3)=>5,(50,1|3)=>20,_=>mult
+                     }};
+@@ -945,7 +721,7 @@
+         }
+     }
+     let mut courtyard = Vec::new();
+-    if courtyard_bias > 0. && !STATE.with(|c|{let st=c.borrow();let s=st.as_ref().unwrap();combo(s)||route(s)}) && matches!(phase,"econ"|"offer") && Some(g.round) != g.d.hidden_round() {
++    if courtyard_bias > 0. && !STATE.with(|c|{let st=c.borrow();let s=st.as_ref().unwrap();combo(s)}) && matches!(phase,"econ"|"offer") && Some(g.round) != g.d.hidden_round() {
+         STATE.with(|s| {
+             let state = s.borrow();
+             let _ = state;
+@@ -998,6 +774,9 @@
+                 let mut u=p.native_rng.as_mut().unwrap().next()*z;
+                 let idx=weights.iter().position(|w|{u-=w; u<0.}).unwrap_or(weights.len()-1);
+                 let logp=logits[idx] as f64-max-z.ln();
++                if p.practice.record && g.round<10 {
++                    p.practice.actions.push(json!([g.round,idx,phase,cands.len(),format!("{:?}",cands[idx].act)]));
++                }
+                 p.native_rows.push(serde_json::to_string(&(packet,g.round,idx,logp,json!(work.wolf_values))).unwrap());
+                 p.native_seconds+=start.elapsed().as_secs_f64();
+                 idx
+@@ -1094,10 +873,11 @@
+             if boss { p.local_boss_fraction }
+             else if p.focus_layout && g.board.v.iter().any(|(_,x)| x.kind==Kind::Chess &&
+                 matches!(g.d.ch(g.d.base_chess(x.id)).name.as_str(),
+-                "Mon3tr"|"阿米娅"|"凛御银灰"|"维什戴尔"|"莫菲丝"|"荒芜拉普兰德") || (route(p) && x.kind==Kind::Chess && matches!(cname(g,x),"佩佩"|"霍尔海雅"|"华法琳"))) { 1.0 }
++                "Mon3tr"|"阿米娅"|"凛御银灰"|"维什戴尔"|"莫菲丝"|"赤刃明霄陈")) { 1.0 }
+             else { p.local_normal_fraction } });
+         let local = (derive_seed(g.seed, &format!("wolf-local-layout:{}", g.round)) as f64 / 4294967296.0) < fraction;
+-        let native=crate::gen::gpu_layout(&features,derive_seed(g.seed,&format!("test-layout-{}",g.round)),local).or_else(||PLACEMENT.with(|v| {
++        let restore=STATE.with(|s|s.borrow().as_ref().unwrap().practice.cut>g.round);
++        let native=if restore {None} else {crate::gen::gpu_layout(&features,derive_seed(g.seed,&format!("test-layout-{}",g.round)),local).or_else(||PLACEMENT.with(|v| {
+             let snapshot=v.borrow();
+             let (net,width,count)=snapshot.as_ref()?;
+             let start=std::time::Instant::now();
+@@ -1105,9 +885,18 @@
+                 *width,if local{*count}else{0});
+             result["seconds"]=json!(start.elapsed().as_secs_f64());
+             Some(result)
+-        }));
+-        let reply = ask(json!({"event":"layout","round":g.round,"nativeLayout":native,"features":features,"local":local,
+-            "phase":if hidden {"hidden"} else if boss {"boss"} else {"normal"}}));
++        }))};
++        let reply = if restore {
++            STATE.with(|s|s.borrow().as_ref().unwrap().practice.layouts[&g.round].clone())
++        }else{ask(json!({"event":"layout","round":g.round,"nativeLayout":native,"features":features,"local":local,
++            "phase":if hidden {"hidden"} else if boss {"boss"} else {"normal"}}))};
++        if g.round<10 && !restore {
++            STATE.with(|s|{
++                let mut guard=s.borrow_mut();
++                let t=&mut guard.as_mut().unwrap().practice;
++                if t.record { t.layouts.insert(g.round,json!({"tiles":reply["tiles"],"dirs":reply["dirs"]})); }
++            });
++        }
+         // This snapshot is taken before the main action changes the live board.
+         let original = if local { Some(g.clone()) } else { None };
+         if let Some(plan) = reply_plan(gm, &state, &reply) {
+@@ -1132,7 +921,7 @@
+                 p.local_failed = reply["candidates"].as_array().map_or(0, |a| a.len()) - evaluated.len();
+             });
+         }
+-        send(&json!({"event":"layout_result","round":g.round,"applied":applied,"local":evaluated}));
++        if !restore {send(&json!({"event":"layout_result","round":g.round,"applied":applied,"local":evaluated}));}
+     }
+     let before = g.board.v.iter().filter(|(_, p)| p.kind == Kind::Token).count();
+     if !learned_layout() || !applied { g.place_summons(); }
+@@ -1397,13 +1186,19 @@
+     STATE.with(|s| {
+         let mut state = s.borrow_mut();
+         let Some(s) = state.as_mut() else { return; };
++        if s.practice.cut == g.round && s.practice.replay() {
++            s.course.clear();
++            s.course_stat=Value::Null;
++            s.attended=0;
++            s.native_rng=Some(Rng::new(s.practice.policy));
++        }
+         s.added = 0; s.mu_step=0; s.mu_pending.clear(); s.mu_hits.clear(); s.mu_count=0;
+         s.cleared = 0;
+         s.spawned = 0;
+         s.last_spawn = 0.0;
+         s.operation_start_layers = None;
+         s.paid = 0;
+-        s.field_actions = 0;
++        s.returns=0; s.field_actions = 0; s.refill=Refill::default();
+         s.purchases.clear();
+         s.shop_audit = ShopAudit::default();
+         s.elites.clear(); s.owned.clear();
+@@ -1619,7 +1414,7 @@
+         if p.kind!=Kind::Chess {continue}
+         let id=g.d.base_chess(p.id);
+         let name=g.d.ch(id).name.as_str();
+-        if !matches!(name,"Mon3tr"|"阿米娅"|"凛御银灰"|"佩佩"|"华法琳"|"空弦"|"薇薇安娜"|"维什戴尔"|"莫菲丝"|"荒芜拉普兰德"|"魔王"|"耶拉"|"霍尔海雅"|"缪尔赛思"){continue}
++        if !matches!(name,"Mon3tr"|"阿米娅"|"凛御银灰"|"佩佩"|"华法琳"|"空弦"|"薇薇安娜"|"维什戴尔"|"莫菲丝"|"赤刃明霄陈"|"霍尔海雅"|"缪尔赛思"){continue}
+         let v=s.tracked.entry(p.uid).or_insert_with(||{
+             let tag=source.as_ref().filter(|(k,_)|*k==id).map(|(_,x)|x.as_str())
+                 .unwrap_or(if g.d.ch(p.id).is_golden {"elite"}else{"other"});
+@@ -1636,12 +1431,15 @@
+     STATE.with(|state| {
+         let mut state = state.borrow_mut();
+         let Some(s) = state.as_mut() else { return; };
+-        if route(s) && matches!(act,Act::Bench(_)){s.swap_round=g.round;}
+         if let Act::Sell(uid)=act {
+             if let Some((name,turn,used))=s.tracked.remove(uid){
+                 s.usage.push(json!([name,"sell",if used {"played"}else if turn==g.round {"same"}else{"unused"}]));
+             }
+         }
++        if let Act::Field(uid)=act {
++            if s.refill.bench.iter().any(|x| x.0==*uid) {s.returns+=1;}
++        }
++        note_bench(g,act,s);
+         track(g,s,src,false);
+         let audit = &mut s.shop_audit;
+         match act {
+@@ -1674,7 +1472,7 @@
+         let field: std::collections::BTreeSet<_> = g.board.v.iter()
+             .filter(|(_,p)| p.kind == Kind::Chess).map(|(_,p)| g.d.base_chess(p.id)).collect();
+         let ids: std::collections::BTreeSet<_> = s.purchases.iter().chain(&s.owned).chain(&s.elites).chain(&field).copied().collect();
+-        if route(s){mark_route(g,s);}else if combo(s){mark_combo(g,s);}else if let Some(name)=s.course.first() {
++        if combo(s){mark_combo(g,s);}else if let Some(name)=s.course.first() {
+             let same=|p:&crate::game::Piece| p.kind==Kind::Chess && g.d.ch(g.d.base_chess(p.id)).name==*name;
+             let on=g.board.v.iter().any(|(_,p)|same(p));
+             let held=on || g.hand.iter().flatten().any(same);
+@@ -1693,6 +1491,10 @@
+             };
+         if s.support_mult>0 { s.support_end=json!(guide(g));
+         s.geometry=center_geometry(g);
++        if s.practice.record && g.round<=9 {
++            s.practice.gear=json!(g.board.v.iter().filter(|(_,p)|p.kind==Kind::Chess)
++                .flat_map(|(_,p)|p.items.iter().map(move |x|(p.uid,x.id))).collect::<Vec<_>>());
++        }
+             s.pair_bonds=json!(g.d.bond_ids.iter().copied().filter(|b|
+                 !g.disabled_bonds.contains(b) && !g.static_inactive_bonds.contains(b)
+                 && g.bonds[*b as usize].as_ref().is_some_and(|v| !v.active && v.count>=2.)
+@@ -1727,7 +1529,7 @@
+     });
+ }
+ 
+-pub fn save_prep(g: &mut Game, chose_end: bool, invalid_limit: bool) { mu_check(g,false);
++pub fn save_prep(g: &mut Game, chose_end: bool, invalid_limit: bool, benched: &[u32]) { mu_check(g,false);
+     capture_operation_start(g);
+     STATE.with(|state| {
+         let mut state = state.borrow_mut();
+@@ -1735,7 +1537,16 @@
+         s.vacancies = (g.deploy_cap() - g.deploy_count()).max(0) as usize;
+         let bench: Vec<_> = g.hand.iter().flatten().filter(|p| p.kind == Kind::Chess).map(|p| p.uid).collect();
+         s.bench = bench.len();
+-        s.can_field_at_end = s.vacancies > 0 && bench.into_iter().any(|uid| g.prep_field_tile(uid).is_some());
++        // Count geometric availability separately from the per-preparation return mask.
++        s.field_mask_counts = [0, 0];
++        if s.vacancies > 0 {
++            for uid in bench {
++                if g.prep_field_tile(uid).is_some() {
++                    s.field_mask_counts[usize::from(benched.contains(&uid))] += 1;
++                }
++            }
++        }
++        s.can_field_at_end = s.field_mask_counts[0] > 0;
+         s.prep_end = if chose_end { "policy" } else if invalid_limit { "invalidLimit" } else { "stepLimit" };
+         s.funds = g.funds;
+         let a = &s.shop_audit;
+@@ -1787,6 +1598,13 @@
+         row["vacancies"] = json!(s.vacancies);
+         row["benchChess"] = json!(s.bench);
+         row["canFieldAtEnd"] = json!(s.can_field_at_end);
++        row["sameReturns"]=json!(s.returns);
++        row["original"]=json!(s.original);
++        row["bannedLei"]=json!(s.leith_banned);
++        row["fieldMaskCounts"] = json!(s.field_mask_counts);
++        let a=&s.refill;
++        row["refill2A"]=json!({"before":a.before,"lockedBefore":a.locked_before,
++            "bench":a.bench,"filled":a.filled,"charge":a.charge,"fullAfterBench":a.full_after_bench});
+         row["prepEnd"] = json!(s.prep_end);
+         row["layoutCandidates"] = json!(s.layout_candidates);
+         row["localGroups"] = json!(s.local_groups);
+@@ -1853,7 +1671,7 @@
+     let sh = Shared::load(Some(&model));
+ 
+     crate::wolf_battle::init();
+-    send(&json!({"event":"ready","policyAbi":POLICY_ABI,"battleCore":"simcore-0.3.1","mode":sh.d.mode_id,"seats":1,"hiddenRound":sh.d.hidden_round()}));
++    send(&json!({"event":"ready","policyAbi":POLICY_ABI,"battleCore":"simcore-0.3.4-r8","mode":sh.d.mode_id,"seats":1,"hiddenRound":sh.d.hidden_round()}));
+     while let Some(req) = read() {
+         if req["command"] == "close" { break; }
+         if req["command"]=="courseScan" {
+@@ -1878,7 +1696,7 @@
+             loop {
+                 let cands = g.diy_candidates(&sh.tabs, &bst);
+                 if cands.len() == 1 { break; } // the tier is full or has nothing to bring: no decision
+-                let Some(k)=cands.iter().position(|c| matches!(c.act, Act::Diy(ti,ci) if tab.tiers[ti].cands[ci].char_id!="char_1050_chen3")) else {break};
++                let Some(k)=cands.iter().position(|c| matches!(c.act, Act::Diy(..))) else {break};
+     let (ti, ci) = match cands[k].act { Act::Diy(ti, ci) => (ti, ci), _ => break };
+                 let si = bst.picks.iter().filter(|p| p.tier == tier).count();
+                 let t = &tab.tiers[ti];
+@@ -1897,58 +1715,11 @@
+                 for &id in &d.visible_chess{
+                     let c=d.ch(id);
+                     if c.is_diy||c.is_golden||g.banned_chess.contains(&id)||g.chess_excluded(id){continue}
+-                    if c.name=="荒芜拉普兰德"{mask|=4;}
+                     if let Some(j)=["空弦","霍尔海雅","佩佩","凛御银灰","华法琳","阿米娅","Mon3tr","耶拉","魔王","缪尔赛思"].iter().position(|&n|n==c.name){mask|=1<<(3+j);}
+                 }
+                 mask
+             }).collect();
+             send(&json!({"event":"courseScan","masks":result}));continue;
+-        }
+-        if req["command"]=="auditKjerag" {
+-            let d=&sh.d;
+-            let mut results=Vec::new();
+-            for third in ["魔王","耶拉"] {
+-                let mut g=Game::new(d,884215730);
+-                g.round=d.hidden_round().unwrap();g.phase=Phase::Prep;g.shop.level=6;
+-                g.band_id=Some(env::DEFAULT_BAND.into());
+-                let mut s=Pressure{course:vec!["K".into(),"空弦".into(),"hard".into()],..Default::default()};
+-                let mut uids=vec![];
+-                for n in ["荒芜拉普兰德","凛御银灰",third]{
+-                    let id=*d.visible_chess.iter().find(|&&i|!d.ch(i).is_golden&&d.ch(i).name==n).unwrap();
+-                    let p=g.new_piece(Kind::Chess,id);
+-                    uids.push(p.uid);
+-                    g.stow(p,false,None).unwrap();
+-                }
+-                let mut gear_ids=Vec::new();
+-                for k in [1,2]{
+-                    let id=(0..d.items.len() as u16).find(|&i|gear(&g,6,i)==k && d.it(i).item_type=="EQUIP").unwrap();
+-                    let p=g.new_piece(Kind::Item,id);
+-                    gear_ids.push(p.uid);
+-                    g.stow(p,false,None).unwrap();
+-                }
+-                g.bonds=g.compute_bonds();
+-                let mk=|act|Cand{t:0,a:0,b:0,i:0,y:0,dy:[0.;cands::DYN_MAX],act};
+-                let mut protect=vec![mk(Act::End),mk(Act::Destroy(gear_ids[0])),mk(Act::Equip(gear_ids[1],uids[1],None))];
+-                for &u in &uids {protect.push(mk(Act::Sell(u)))}
+-                kj_mask(&g,false,&mut protect);
+-                assert_eq!(protect.len(),1);
+-                let mut path=Vec::new();
+-                for _ in 0..7{
+-                    let mut options=vec![mk(Act::End)];
+-                    for p in g.hand.iter().flatten(){options.push(mk(Act::Field(p.uid)))}
+-                    for it in g.visible_items(){options.push(mk(Act::Equip(it.uid,uids[0],None)))}
+-                    for &u in &uids {options.push(mk(Act::Sell(u)));options.push(mk(Act::Bench(u)))}
+-                    route_mask(&g,&mut s,&mut options);
+-                    if options.len()==1 && options[0].act==Act::End{break}
+-                    let act=&options[0].act;
+-                    assert!(matches!(act,Act::Equip(..)|Act::Field(_)));
+-                    path.push(act.kind());
+-                    assert!(g.apply_cand(act));
+-                    g.bonds=g.compute_bonds();
+-                }
+-                results.push(json!([third,path,guide(&g)[10],g.bond_active(d.bid("kjeragShip").unwrap())]));
+-            }
+-            send(&json!({"event":"auditKjerag","results":results}));continue;
+         }
+         if req["command"]=="auditCenter" {
+             let d=&sh.d;
+@@ -2013,6 +1784,7 @@
+         assert!(rescue_wave_copies <= 3, "rescueWaveCopies must be between 0 and 3");
+         STATE.with(|s| *s.borrow_mut() = Some(Pressure {
+             curriculum_life: req["trainingLife"].as_i64().filter(|hp| (18..=148).contains(hp)),
++            original: req["original"].as_bool().unwrap_or(false), practice: Practice::new(&req["practice"]),
+             course: serde_json::from_value(req["course"].clone()).unwrap_or_default(),
+             attended:0, course_round:-1,swap_round:-1, course_stat:Value::Null,
+             focus_layout: req["focusLayout"].as_bool().unwrap_or(false),
+@@ -2037,8 +1809,8 @@
+         let result: Value = serde_json::from_str(out.real.as_deref().expect("real result")).unwrap();
+         let hidden = sh.d.hidden_round().is_some() && sh.d.config["hiddenCore"]["difficulties"]
+             .as_array().is_some_and(|a| a.contains(&sh.d.mode["difficulty"]));
+-        let mut line = json!({"event":"done","seed":seed,"result":result,"rounds":state.events,
+-            "opening":out.diy,"nativeSeconds":state.native_seconds,"layoutDiagnoses":state.layout_diagnoses,"hiddenAvailable":hidden,"initialLife":state.curriculum_life.unwrap_or_else(||sh.d.start_lp(env::DEFAULT_BAND)),"error":out.err}).to_string();
++        let mut line = json!({"event":"done","seed":seed,"result":result,"rounds":state.events,"practice":state.practice.finish(),
++            "nativeSeconds":state.native_seconds,"layoutDiagnoses":state.layout_diagnoses,"hiddenAvailable":hidden,"initialLife":state.curriculum_life.unwrap_or_else(||sh.d.start_lp(env::DEFAULT_BAND)),"error":out.err}).to_string();
+         line.pop();
+         line.reserve(20 + state.native_rows.iter().map(|r| r.len()+1).sum::<usize>());
+         line.push_str(r#","nativeRows":["#);
+@@ -2051,3 +1823,64 @@
+         std::io::Write::flush(&mut std::io::stdout()).unwrap();
+     }
+ }
++
++// A deterministic input tape, never a buffer of old PPO samples.
++#[derive(Default)]
++struct Practice {
++    record:bool, free:bool, cut:i64, policy:u32, future:u32, cursor:usize, verified:bool,
++    gear:Value, actions:Vec<Value>, layouts:std::collections::BTreeMap<i64,Value>,
++    marks:std::collections::BTreeMap<i64,Value>,
++}
++impl Practice {
++    fn new(v:&Value)->Self {
++        Self {
++            record:v["record"]==true,free:v["free"]==true,
++            cut:v["cut"].as_i64().unwrap_or(0),
++            policy:v["policy"].as_u64().unwrap_or(0) as u32,
++            future:v["future"].as_u64().unwrap_or(0) as u32,
++            actions:serde_json::from_value(v["actions"].clone()).unwrap_or_default(),
++            layouts:serde_json::from_value(v["layouts"].clone()).unwrap_or_default(),
++            marks:serde_json::from_value(v["marks"].clone()).unwrap_or_default(),
++            ..Default::default()
++        }
++    }
++    fn replay(&self)->bool {self.cut>0}
++    fn finish(&self)->Value {
++        if self.record {json!({"gear":self.gear,"actions":self.actions,"layouts":self.layouts,"marks":self.marks})}
++        else {json!({"verified":self.verified,"skipped":self.cursor})}
++    }
++}
++fn restore_action(g:&mut Game, sh:&Shared, phase:&str, cands:&[Cand])->Option<usize>{
++    use std::hash::{Hash,Hasher};
++    STATE.with(|cell|{
++        let mut guard=cell.borrow_mut();
++        let s=guard.as_mut().unwrap();
++        let t=&mut s.practice;
++        let r=g.round;
++        if (t.record && matches!(r,4|7|10) && !t.marks.contains_key(&r)) || (r==t.cut && t.replay() && !t.verified) {
++            // Includes board, offers, inventory/overflow, command, shop, layers and funds.
++            let mut h=std::collections::hash_map::DefaultHasher::new();
++            g.clone().state_json(&sh.tabs).to_string().hash(&mut h);
++            format!("{:?}",(&g.pool,&g.disabled_bonds,&s.teammates,&s.teammates_after_prep,
++                &g.rng_shop,&g.rng_setup,&g.rng_meta,&g.rng_bots,&g.rng_draft,&g.rng_waves,g.uid_seq)).hash(&mut h);
++            let check=format!("{:016x}",h.finish());
++            if t.record {
++                t.marks.insert(r,json!([check,t.actions.len(),phase]));
++            } else {
++                assert_eq!(t.marks[&r],json!([check,t.cursor,phase]),"Wolf6.2 state mismatch at R{}",r);
++                t.verified=true;
++                // Keep all current offers. Only future draws use a new paired stream.
++                g.rng_shop=Rng::new(derive_seed(t.future,"shop"));
++                g.rng_draft=Rng::new(derive_seed(t.future,"draft"));
++            }
++        }
++        if r>=t.cut {return None}
++        let a=&t.actions[t.cursor];
++        let i=a[1].as_u64().unwrap() as usize;
++        assert_eq!(*a,json!([r,i,phase,cands.len(),format!("{:?}",cands[i].act)]),"Wolf6.2 prefix mismatch");
++        t.cursor+=1;
++        Some(i)
++    })
++}
++
++include!("refill.rs");

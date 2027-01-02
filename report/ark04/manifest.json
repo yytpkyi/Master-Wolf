@@ -1,0 +1,38 @@
+{
+  "revision": "0.3.4-r8-wolf63-fence-clock-v1",
+  "engine": "simcore-0.3.4-r8",
+  "mode": "mode_multi_abyss",
+  "cultivation": "ark04",
+  "profile": "6693cf4d37c7f821eafa789e84f93cdf1863dfba4a8aac4344d179962e3539b0",
+  "pack": "b56cea0025c57a5c5332b65868662f5870274fac3568ae892e083e6a598fa17b",
+  "adapter": "945c03558f45ef67ac72b395ed56afa7752ad85458003b5ea14f7432b4081f6d",
+  "wolfBinary": "3dbced11de3a098591effabf9b72bf3f97b8c64ca387b02f329fa1c5a124cbb5",
+  "arkBinary": "250863e9f953d197fa3dc636eafb1e7681210b72d831fe983d1decc6f7c9bf3e",
+  "arkArchive": "e94abbf992dd2ae201cbd09941d671c501980790c18d5ceb4840fb9935ae6f34",
+  "arkWeights": "fff9ab4cd64867fc10311d0bebe95e0bcd771b8488c649d2595e3241e853af3f  econ-v0.4.0\n38fc2d6619bb91cce96203ab951a26ac0dee55e8ebf788a4f21ebe04c718064a  econ-v0.4.0.json\nb3a5b983090815574388e5d53534c6b194c93095cae14b90e76d66c655e1fca6  placement-v0.3.0.genrs\n9e9f966c00b864904a034e309aeae354ea1d2319c762d2eebbfe169f7aaca17f  layer-table-solo-v0.4.0.json\ncdf89a7395c4b94a81dde5e4c9d543aff952c3bfc50193d8f436bc100aa7f596  layer-table-coop-v0.4.0.json\n",
+  "checkpoints": {
+    "243": "1e21861df50ce22c3431156e2a6d742a72ebb3665322c269fad7a221de8be79f",
+    "277": "bf12ce9a5f29a8ba64fd5b7136deb26290005c290335e38965e9374105c77f04",
+    "320": "f64994d7dd10fe2451754b3769cec651936149e3cda280097a9fec63dc51f140",
+    "323": "f3f312c3b1ce98a8b0b31828c3de3bf2cf9d8a14ca86f9e8370f64322abaa364",
+    "328": "712148393e70de678c277f8e15e3eefccd3bbc577b7462df820323b732028b27"
+  },
+  "start": 930641000,
+  "count": 1024,
+  "workers": 16,
+  "life": 18,
+  "hp": 4,
+  "rescue": 0,
+  "courses": false,
+  "wolfBeam": 16,
+  "arkSearch": false,
+  "wolfOriginal": [
+    "243"
+  ],
+  "wolf2A": [
+    "277",
+    "320",
+    "323",
+    "328"
+  ]
+}

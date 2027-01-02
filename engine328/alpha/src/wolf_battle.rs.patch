@@ -1,0 +1,45 @@
+--- a/src/wolf_battle.rs
++++ b/src/wolf_battle.rs
+@@ -2,15 +2,11 @@
+ use simcore::{engine::Battle,pack::Pack};
+ 
+ const VERSION: &str = "act3autochess@V3_1_1";
+-const FPS:f64=30.;
++
+ thread_local! {
+     static PACK:Pack={
+         let path=std::env::var("WOLF_BATTLE_PACK").expect("missing WOLF_BATTLE_PACK");
+-        let pack=if std::env::var_os("WOLF_TRAIN_LAZY").is_some() {
+-            Pack::training_file(&path)
+-        } else {
+-            Pack::parse(&std::fs::read(path).expect("cannot read simcore battle.json"))
+-        }.expect("invalid battle.json");
++        let pack=Pack::parse(&std::fs::read(path).expect("cannot read r8")).expect("invalid r8");
+         assert_eq!(pack.version(),VERSION);
+         pack
+     };
+@@ -69,6 +65,8 @@
+ 
+ pub fn leader(mut spec:Value,team:&mut f64,lt:f64,scale:f64,drain:f64,max:f64)->crate::teach::FinalOut {
+     let mut b=prepare(&mut spec);
++    let dt=b.frame().seconds;
++    assert!(dt.is_finite() && dt>0. && scale.is_finite() && scale>0.);
+     b.enable_match_events();
+     let mut applied=0.;
+     let mut hp=max;
+@@ -94,7 +92,7 @@
+                 _=>{}
+             }
+         }
+-        let due=((b.tick() as f64/FPS/scale-lt).floor().max(0.))*drain;
++        let due=((b.tick() as f64*dt/scale-lt).floor().max(0.))*drain;
+         *team=(*team-(due-applied).max(0.)).max(0.);
+         applied=due;
+         if *team<=0. && hp>0. && b.result().is_none(){b.force_end("forced");}
+@@ -106,5 +104,5 @@
+     pp["damageByUid"]=json!(by_uid);
+     let bseed=spec["seed"].as_u64().unwrap() as u32;
+     crate::teach::FinalOut{victory:left<=0.,pp,reason:result["reason"].as_str().map(str::to_owned),
+-        elapsed_real:ticks as f64/FPS/scale,ticks,spec,pool:(left,max),lt,scale,bseed,tally:vec![]}
++        elapsed_real:ticks as f64*dt/scale,ticks,spec,pool:(left,max),lt,scale,bseed,tally:vec![]}
+ }

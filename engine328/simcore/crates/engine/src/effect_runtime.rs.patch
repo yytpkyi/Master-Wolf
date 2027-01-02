@@ -1,0 +1,21 @@
+--- a/crates/engine/src/effect_runtime.rs
++++ b/crates/engine/src/effect_runtime.rs
+@@ -78,9 +78,16 @@
+         });
+         let player = player.id.clone();
+         self.on_bond_layer_gain(&player, bond, source, tile, reason, &mut adjusted);
+-        self.field_effects_mut(seat)
++        let got=self.field_effects_mut(seat)
+             .layers
+-            .settle(bond, requested, adjusted, room, cap)
++            .settle(bond, requested, adjusted, room, cap);
++        if seat==0 && got>0. {
++            if let Some(uid)=source.and_then(|i|self.actors[i].uid().as_u64()){
++                if let Some(t)=self.wolf_gains.iter_mut().find(|t|t.0==uid && t.1==bond){t.2+=got}
++                else {self.wolf_gains.push((uid,bond.to_owned(),got))}
++            }
++        }
++        got
+     }
+ 
+     /// Temporary layers count in battle and are reported

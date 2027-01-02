@@ -105,18 +105,22 @@ class Placement(PlacementPolicy):
         return torch.cat([sf[...,:34],table[row]],-1)
 
 
-UPDATES = (243, 266, 276, 332)
+UPDATES = (243, 266, 276, 332, 328)
 
 def load_pair(update=243):
     if update not in UPDATES:
         raise ValueError(f'Choose a checkpoint from {UPDATES}')
-    state = torch.load(ROOT/f'wolf6-{update}.pt', map_location='cpu', weights_only=True)
+    path = "wolf6.4-328.pt" if update == 328 else f"wolf6-{update}.pt"
+    state = torch.load(ROOT/path, map_location='cpu', weights_only=True)
     if state['update'] != update:
         raise ValueError('Checkpoint version mismatch')
     econ, place = state['model'], state['placement']
     data = {k: econ['operator.'+k] for k in ('panel','skill','bonds','traits')}
     data.update(econ_index=econ['lookup'], place_index=place['lookup'])
     m, p = Economy(dict(CONFIG['spec']),data), Placement(data)
+    if update == 328:
+        # Consolidation uses the single base value head.
+        m.extra = nn.ModuleList()
     m.load_state_dict(econ)
     p.load_state_dict(place)
     m.inference_only = True

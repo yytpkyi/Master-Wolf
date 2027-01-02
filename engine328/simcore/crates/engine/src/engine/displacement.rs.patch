@@ -1,0 +1,29 @@
+--- a/crates/engine/src/engine/displacement.rs
++++ b/crates/engine/src/engine/displacement.rs
+@@ -313,6 +313,26 @@
+                 a.balance.velocity.1 = 0.;
+             }
+         }
++        // In r8, tile_fence_bound is LOW but FLY_ONLY. Sliding into one
++        // leaves a ground cursor with no flow path. Block crossing the centre
++        // into a fence, without changing normal knockback, flight or cliff hits.
++        if !a.flies_route() {
++            let tile = super::movement::position_tile;
++            let fence = |p| self.grid.terrain_low(tile(p)) && !self.grid.passable(tile(p));
++            if self.grid.passable(tile((x, y))) && fence((tx, ty)) {
++                // Keep the tangential component when it has a legal landing.
++                if self.grid.walkable(tile((x, ty))) {
++                    tx = x;
++                    a.balance.velocity.0 = 0.;
++                } else if self.grid.walkable(tile((tx, y))) {
++                    ty = y;
++                    a.balance.velocity.1 = 0.;
++                } else {
++                    (tx, ty) = (x, y);
++                    a.balance.velocity = (0., 0.);
++                }
++            }
++        }
+         a.place(tx, ty);
+         a.route.path.clear();
+         if !self.grid.inside(a.tile()) {
